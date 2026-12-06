@@ -20,18 +20,17 @@ team = [
 outside-authors = true
 # A package that is in one of these files' head but not its base is a new
 # dependency. A version bump of a package that is already there is not.
+# `*` matches across `/`, so these find a dependency file in any directory,
+# including one a PR adds in a new place.
 dependency-files = [
-    # The runtime and dev dependencies, and their lock.
-    "pyproject.toml", "uv.lock",
-    # The isolated project the publish workflow runs cyclonedx-py from.
-    ".github/sbom/pyproject.toml", ".github/sbom/uv.lock",
+    # The runtime and dev dependencies and their lock, the isolated project
+    # the publish workflow runs cyclonedx-py from, and any project added later.
+    "*pyproject.toml", "*uv.lock",
     # What the weekly corpus job installs.
-    ".github/agent/hyrum-requirements.txt",
+    "*requirements*.txt",
     # The pi version the agent workflow runs.
-    ".github/agent/pi/package.json", ".github/agent/pi/package-lock.json",
+    "*package.json", "*package-lock.json",
 ]
-
-# `*` matches across `/`.
 
 [second-review.paths.public-api]
 reason = "charmlint's public API: its command-line interface, rule IDs or configuration format"
