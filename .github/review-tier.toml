@@ -1,0 +1,81 @@
+# How many approvals a PR needs: read by .github/workflows/review-tier.yaml
+# from the base branch, so a PR can't change the rules it is judged by.
+# One approval is the default. Two are needed when one of the conditions
+# below holds, or when the `full-review` label has ever been added to the PR
+# (the way to ask for two for a security-sensitive change, which no path rule
+# can recognise).
+mode = "second-review"
+# A PR from someone not on the team list needs two approvals at this many
+# changed lines (added plus removed) or more.
+line-limit = 300
+team = [
+    "benhoyt", "dwilding", "hpidcock", "james-garner-canonical",
+    "MattPatchava", "tromai", "tonyandrewmeyer",
+]
+
+[second-review]
+# A non-trivial PR from outside Charm Tech: an author not on `team`, at or
+# over `line-limit`. Dependabot and prints-charming-bot are not on the team,
+# so this applies to their PRs too.
+outside-authors = true
+# A package that is in one of these files' head but not its base is a new
+# dependency. A version bump of a package that is already there is not.
+dependency-files = [
+    # The runtime and dev dependencies, and their lock.
+    "pyproject.toml", "uv.lock",
+    # The isolated project the publish workflow runs cyclonedx-py from.
+    ".github/sbom/pyproject.toml", ".github/sbom/uv.lock",
+    # What the weekly corpus job installs.
+    ".github/agent/hyrum-requirements.txt",
+    # The pi version the agent workflow runs.
+    ".github/agent/pi/package.json", ".github/agent/pi/package-lock.json",
+]
+
+# `*` matches across `/`.
+
+[second-review.paths.public-api]
+reason = "charmlint's public API: its command-line interface, rule IDs or configuration format"
+paths = [
+    # The CLI: flags, output formats and exit codes.
+    "src/charmlint/_cli.py", "src/charmlint/__main__.py",
+    # The configuration format, its discovery and precedence.
+    "src/charmlint/_config.py",
+    # How `select`, `ignore`, `per-rule-severity` and `--select`/`--ignore`
+    # resolve a rule ID, name or category.
+    "src/charmlint/_selectors.py",
+    # The suppression comment syntax, which names rules by ID or name.
+    "src/charmlint/_noqa.py",
+    # The rule registry: how an ID is built, the category list, and the
+    # checks on rule names.
+    "src/charmlint/_rules/_base.py",
+    # Generated from the registry, and CI fails if it is stale, so every
+    # change to a rule's ID, name or default severity changes this file.
+    # It also changes when a rule is added, or its description or docstring
+    # is edited.
+    "docs/rules.md",
+]
+
+[second-review.paths.release]
+reason = "a release workflow or packaging"
+paths = [
+    # The three release workflows: propose, draft, publish to PyPI.
+    ".github/workflows/propose-release.yaml",
+    ".github/workflows/create-draft-release.yaml",
+    ".github/workflows/publish.yaml",
+    # The scripts and template the release workflows run.
+    ".github/release/*",
+    # The SBOM project the publish workflow runs. New packages in it are
+    # caught by `dependency-files`; any other change to it is a change to
+    # what gets published with a release.
+    ".github/sbom/*",
+]
+except = [
+    # A version bump in the SBOM project is a bump, not a release change.
+    ".github/sbom/uv.lock",
+]
+
+[second-review.paths.review-rules]
+# Not one of the four conditions on the written list: added so that a change
+# to how many approvals a PR needs is itself reviewed by two people.
+reason = "the review rules this check applies"
+paths = [".github/review-tier.toml", ".github/workflows/review-tier.yaml"]

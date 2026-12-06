@@ -1,0 +1,42 @@
+name: Review tier
+
+# Decides how many approvals a PR needs (one, or two when the PR meets a
+# condition on the second-review list) and fails until it has them. The
+# conditions are in .github/review-tier.toml, read from the base branch,
+# never from the PR. A new review re-runs the check, so an approval turns it
+# green.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions: {}
+
+concurrency:
+  group: review-tier-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  # The job id is the check name the ruleset requires.
+  review-tier:
+    name: review-tier
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read  # To read the configuration and the changed files.
+      pull-requests: read  # To read the PR, its commits, timeline and reviews.
+    steps:
+      # No checkout: everything is read through the API, from the base branch.
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          enable-cache: false
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        # The second-review mode is on the tonyandrewmeyer/charm-tech-code
+        # fork's review-tier-second-review branch. Move this pin to the
+        # canonical/charm-tech-code merge commit once it's merged there.
+        run: >-
+          uvx --from "git+https://github.com/tonyandrewmeyer/charm-tech-code@d1e57f9f4a775f05a6d3cb18fdaaf806a4873030#subdirectory=review-tier"
+          review-tier "$PR_NUMBER"
