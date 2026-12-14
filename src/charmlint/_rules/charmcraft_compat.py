@@ -4,10 +4,9 @@ import ast
 import os
 import pathlib
 import re
-import subprocess  # ruff: ignore[S404]
 from collections.abc import Iterator
 
-from .. import _ast, _yaml
+from .. import _ast, _files, _yaml
 from .. import _models as models
 from ._base import Rule
 
@@ -230,7 +229,7 @@ class Entrypoint(Rule):
                     path=entrypoint_rel,
                 )
             ]
-        if runs_directly and not _is_executable(context.charm_dir, entrypoint_rel):
+        if runs_directly and not _files.is_executable(context.charm_dir, entrypoint_rel):
             return [
                 self.diagnostic(
                     f"Entrypoint '{entrypoint_rel}' is not executable, and the charm "
@@ -1085,33 +1084,6 @@ def _calls_ops_main(context: models.CharmContext) -> bool:
         ):
             return True
     return False
-
-
-def _is_executable(charm_dir: pathlib.Path, relative: str) -> bool:
-    """Return whether ``relative`` is executable.
-
-    Inside a git repository the mode git has recorded (``100755``) is what
-    ends up in the packed charm, and is unaffected by ``core.fileMode=false``
-    or a filesystem without permission bits. Otherwise use the filesystem.
-    """
-    try:
-        result = subprocess.run(  # ruff: ignore[S603]
-            ["git", "ls-files", "-s", "--", relative],  # ruff: ignore[S607]
-            cwd=charm_dir,
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        result = None
-    if result is not None and result.returncode == 0 and result.stdout.strip():
-        mode = result.stdout.split()[0]
-        # A symlink (120000) runs if its target does, which git doesn't
-        # record, so that falls through to the filesystem.
-        if mode != "120000":
-            return mode == "100755"
-    return os.access(charm_dir / relative, os.X_OK)
 
 
 def _entrypoint(context: models.CharmContext) -> str:

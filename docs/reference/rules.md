@@ -99,12 +99,19 @@ Actions.
 
 **Warning** — Action declared in charmcraft.yaml has no observer in src/
 
-Every declared action must have a `framework.observe` registration.
+Every declared action must be wired up to a handler.
 
-Only observe calls in the charm's own `src/` are considered.
-Charms whose observe calls live in an external base class (installed
-as a pip dependency, not vendored under `src/` or `lib/`) will
-hit false positives — disable ACTIONS-001 in that case.
+Any reference to the action's event in the charm's own `src/` counts,
+not only a `framework.observe` call: charms also observe through a
+wrapper method or a dict of event to handler. The rule stays quiet when
+it can't tell what is observed:
+
+* An action with an executable `actions/<name>` script, which ops
+  runs directly rather than emitting an event.
+* A charm that refers to `self.on[name].action` with a name only
+  known at run time, such as in a loop over action names.
+* A charm class (the one handed to `ops.main`) built on a base class
+  or mixin from outside `src/`, which may observe the actions itself.
 
 ### ACTIONS-002 action-missing-additional-properties
 

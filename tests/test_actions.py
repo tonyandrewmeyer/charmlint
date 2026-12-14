@@ -195,6 +195,153 @@ class TestActionMissingObserver:
         report = lint(tmp_charm)
         assert "ACTIONS-001" not in {d.rule_id for d in report}
 
+    def _lint_action(self, tmp_charm: pathlib.Path, source: str, action: str = "do-thing"):
+        write_charmcraft_yaml(
+            tmp_charm,
+            {"name": "test", "actions": {action: {"description": "x"}}},
+        )
+        write_charm_source(tmp_charm, textwrap.dedent(source))
+        return [d for d in lint(tmp_charm) if d.rule_id == "ACTIONS-001"]
+
+    def test_executable_action_script_not_flagged(self, tmp_charm: pathlib.Path):
+        # ops runs an executable actions/<name> directly, with no event.
+        (tmp_charm / "actions").mkdir()
+        script = tmp_charm / "actions" / "do-thing"
+        script.write_text("#!/bin/sh\necho hi\n")
+        script.chmod(0o755)
+        source = """\
+            import ops
+
+            class C(ops.CharmBase):
+                pass
+        """
+        assert not self._lint_action(tmp_charm, source)
+
+    def test_non_executable_action_script_flagged(self, tmp_charm: pathlib.Path):
+        (tmp_charm / "actions").mkdir()
+        script = tmp_charm / "actions" / "do-thing"
+        script.write_text("#!/bin/sh\necho hi\n")
+        script.chmod(0o644)
+        source = """\
+            import ops
+
+            class C(ops.CharmBase):
+                pass
+        """
+        assert len(self._lint_action(tmp_charm, source)) == 1
+
+    def test_observed_through_wrapper(self, tmp_charm: pathlib.Path):
+        source = """\
+            import ops
+
+            class C(ops.CharmBase):
+                def __init__(self, framework):
+                    super().__init__(framework)
+                    self._observe_action(self.on.do_thing_action, self._on_do_thing)
+                def _observe_action(self, event, handler):
+                    self.framework.observe(event, handler)
+                def _on_do_thing(self, event):
+                    pass
+        """
+        assert not self._lint_action(tmp_charm, source)
+
+    def test_observed_through_dict(self, tmp_charm: pathlib.Path):
+        source = """\
+            import ops
+
+            class C(ops.CharmBase):
+                def __init__(self, framework):
+                    super().__init__(framework)
+                    handlers = {self.on["do-thing"].action: self._on_do_thing}
+                    for event, handler in handlers.items():
+                        framework.observe(event, handler)
+                def _on_do_thing(self, event):
+                    pass
+        """
+        assert not self._lint_action(tmp_charm, source)
+
+    def test_dynamic_action_name_not_flagged(self, tmp_charm: pathlib.Path):
+        source = """\
+            import ops
+
+            class C(ops.CharmBase):
+                def __init__(self, framework):
+                    super().__init__(framework)
+                    for name in ("do-thing", "other"):
+                        framework.observe(self.on[name].action, self._on_action)
+                def _on_action(self, event):
+                    pass
+        """
+        assert not self._lint_action(tmp_charm, source)
+
+    def test_unrelated_dynamic_subscript_still_flags(self, tmp_charm: pathlib.Path):
+        source = """\
+            import ops
+
+            class C(ops.CharmBase):
+                def __init__(self, framework):
+                    super().__init__(framework)
+                    for name in ("db", "cache"):
+                        framework.observe(self.on[name].relation_changed, self._on_rel)
+                def _on_rel(self, event):
+                    pass
+        """
+        assert len(self._lint_action(tmp_charm, source)) == 1
+
+    def test_external_charm_base_not_flagged(self, tmp_charm: pathlib.Path):
+        source = """\
+            import ops
+            from ops_sunbeam.charm import OSBaseOperatorCharm
+
+            class C(OSBaseOperatorCharm):
+                pass
+
+            if __name__ == "__main__":
+                ops.main(C)
+        """
+        assert not self._lint_action(tmp_charm, source)
+
+    def test_external_mixin_not_flagged(self, tmp_charm: pathlib.Path):
+        source = """\
+            import ops
+            from shared.actions import ActionsMixin
+
+            class C(ops.CharmBase, ActionsMixin):
+                pass
+
+            if __name__ == "__main__":
+                ops.main(C)
+        """
+        assert not self._lint_action(tmp_charm, source)
+
+    def test_local_charm_base_still_flags(self, tmp_charm: pathlib.Path):
+        source = """\
+            import ops
+
+            class Base(ops.CharmBase):
+                pass
+
+            class C(Base):
+                pass
+
+            if __name__ == "__main__":
+                ops.main(C)
+        """
+        assert len(self._lint_action(tmp_charm, source)) == 1
+
+    def test_underscored_action_name_matched(self, tmp_charm: pathlib.Path):
+        source = """\
+            import ops
+
+            class C(ops.CharmBase):
+                def __init__(self, framework):
+                    super().__init__(framework)
+                    framework.observe(self.on.do_thing_action, self._on_do_thing)
+                def _on_do_thing(self, event):
+                    pass
+        """
+        assert not self._lint_action(tmp_charm, source, action="do_thing")
+
 
 class TestActionMissingAdditionalProperties:
     """ACTIONS-002 — declared actions must state `additionalProperties`."""

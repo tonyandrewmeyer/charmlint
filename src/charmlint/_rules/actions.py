@@ -1,17 +1,26 @@
 """Action rules — declared actions vs. observers wired up in src/."""
 
-from .. import _ast
+import ast
+
+from .. import _ast, _files
 from .. import _models as models
 from ._base import Rule
 
 
 class ActionMissingObserver(Rule):
-    """Every declared action must have a ``framework.observe`` registration.
+    """Every declared action must be wired up to a handler.
 
-    Only observe calls in the charm's own ``src/`` are considered.
-    Charms whose observe calls live in an external base class (installed
-    as a pip dependency, not vendored under ``src/`` or ``lib/``) will
-    hit false positives — disable ACTIONS-001 in that case.
+    Any reference to the action's event in the charm's own ``src/`` counts,
+    not only a ``framework.observe`` call: charms also observe through a
+    wrapper method or a dict of event to handler. The rule stays quiet when
+    it can't tell what is observed:
+
+    * An action with an executable ``actions/<name>`` script, which ops
+      runs directly rather than emitting an event.
+    * A charm that refers to ``self.on[name].action`` with a name only
+      known at run time, such as in a loop over action names.
+    * A charm class (the one handed to ``ops.main``) built on a base class
+      or mixin from outside ``src/``, which may observe the actions itself.
     """
 
     category = "ACTIONS"
@@ -23,15 +32,16 @@ class ActionMissingObserver(Rule):
     def check(self, context: models.CharmContext) -> list[models.Diagnostic]:
         if not context.actions:
             return []
-        observed = {
-            observer.action
-            for module in context.charm_sources()
-            for observer in _ast.observers(module)
-            if observer.action is not None
-        }
+        modules = list(context.charm_sources())
+        references = [_ast.action_references(module) for module in modules]
+        if any(ref.dynamic for ref in references) or _inherits_unseen_base(modules):
+            return []
+        observed = {name for ref in references for name in ref.names}
         diagnostics: list[models.Diagnostic] = []
         for action_name in context.actions:
-            if action_name in observed:
+            if action_name.replace("-", "_") in observed:
+                continue
+            if _is_script_action(context, action_name):
                 continue
             handler = "_on_" + action_name.replace("-", "_")
             diagnostics.append(
@@ -173,3 +183,61 @@ class ActionParamMissingDescription(Rule):
                     )
                 )
         return diagnostics
+
+
+def _is_script_action(context: models.CharmContext, action_name: str) -> bool:
+    """Whether *action_name* has an executable ``actions/<name>`` that ops runs directly."""
+    relative = f"actions/{action_name}"
+    return (context.charm_dir / relative).is_file() and _files.is_executable(
+        context.charm_dir, relative
+    )
+
+
+# Bases that add no observers, so a charm class may list them freely.
+_INERT_BASES = frozenset({"object", "typing.Generic"})
+
+
+def _inherits_unseen_base(modules: list[models.Module]) -> bool:
+    """Whether a class handed to ``ops.main`` has a base outside *modules*.
+
+    Such a base (``ops_sunbeam``'s, say, or a mixin from a shared package)
+    may observe actions in code charmlint can't read. A base defined in
+    *modules* is followed in turn, since its observers were collected
+    with the rest.
+    """
+    classes: dict[str, tuple[ast.ClassDef, _ast.Imports]] = {}
+    entry_points: set[str] = set()
+    for module in modules:
+        imports = _ast.Imports.of(module)
+        for node in module.walk(ast.ClassDef):
+            classes.setdefault(node.name, (node, imports))
+        entry_points |= _main_arguments(module, imports)
+    seen: set[str] = set()
+    pending = [name for name in entry_points if name in classes]
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        node, imports = classes[name]
+        for base in node.bases:
+            resolved = imports.resolve(base)
+            if resolved in _ast.CHARM_BASES or resolved in _INERT_BASES:
+                continue
+            local = resolved.rsplit(".", 1)[-1] if resolved else None
+            if local not in classes:
+                return True
+            pending.append(local)
+    return False
+
+
+def _main_arguments(module: models.Module, imports: _ast.Imports) -> set[str]:
+    """Return the class names handed to ``ops.main(...)`` in *module*."""
+    names: set[str] = set()
+    for call in module.walk(ast.Call):
+        if _ast.call_target(call, imports) not in _ast.OPS_MAIN_TARGETS or not call.args:
+            continue
+        name = _ast.dotted_name(call.args[0])
+        if name is not None:
+            names.add(name.rsplit(".", 1)[-1])
+    return names

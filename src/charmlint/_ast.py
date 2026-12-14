@@ -348,6 +348,63 @@ def _handler_name(expr: ast.expr) -> str | None:
     return None
 
 
+@dataclasses.dataclass(frozen=True)
+class ActionReferences:
+    """Every action event *module* refers to, wherever the reference is.
+
+    ``names`` holds each action's underscored name (``do_thing`` for
+    ``self.on.do_thing_action`` or ``self.on['do-thing'].action``).
+    ``dynamic`` is ``True`` when the module also refers to an action event
+    whose name can't be read statically — ``self.on[name].action`` in a
+    loop, say — so it may refer to any of them.
+    """
+
+    names: frozenset[str]
+    dynamic: bool
+
+
+def action_references(module: models.Module) -> ActionReferences:
+    """Collect the action events *module* refers to.
+
+    A charm wires up an action with ``framework.observe``, but also through
+    a wrapper (``self._observe_action(self.on.x_action, ...)``), a dict of
+    event to handler, or an alias. Each of those spells the event the same
+    way, so the event reference is what to look for, not the call around it.
+    """
+    names: set[str] = set()
+    dynamic = False
+    for node in module.walk(ast.Attribute, ast.Call):
+        event = _event_name(node)
+        if event is not None:
+            if event.endswith(_ACTION_SUFFIX):
+                names.add(event[: -len(_ACTION_SUFFIX)])
+            continue
+        dynamic = dynamic or _is_dynamic_action(node)
+    return ActionReferences(names=frozenset(names), dynamic=dynamic)
+
+
+def _is_dynamic_action(node: ast.Attribute | ast.Call) -> bool:
+    """Whether *node* is an action event under a name only known at run time.
+
+    ``self.on[name].action``, or ``getattr(self.on, name)`` with a
+    non-literal name (which could be any event, actions included).
+    """
+    if isinstance(node, ast.Call):
+        return (
+            isinstance(node.func, ast.Name)
+            and node.func.id == "getattr"
+            and len(node.args) >= 2
+            and isinstance(node.args[0], ast.Attribute)
+            and node.args[0].attr == "on"
+        )
+    return (
+        node.attr == "action"
+        and isinstance(node.value, ast.Subscript)
+        and isinstance(node.value.value, ast.Attribute)
+        and node.value.value.attr == "on"
+    )
+
+
 # --- Statements ------------------------------------------------------------
 
 # Bodies that hold a statement list. ``orelse`` covers else on if/for/while
