@@ -1,0 +1,153 @@
+name: Charmcraft schema drift
+
+# Weekly: check that the Charmcraft schemas vendored in charmlint match the
+# latest Charmcraft release, and that charmlint's validator agrees with
+# Charmcraft's own models about which charms in the corpus are valid. Opens
+# an issue (or comments on the open one) if either has drifted.
+
+on:
+  schedule:
+    # An hour after "Agent upkeep" saves the week's corpus.
+    - cron: "41 15 * * 0"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read  # To check out the vendored schemas and the tools.
+    outputs:
+      body: ${{ steps.report.outputs.body }}
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            objects.githubusercontent.com:443
+            raw.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            releases.astral.sh:443
+            pypi.org:443
+            files.pythonhosted.org:443
+            results-receiver.actions.githubusercontent.com:443
+            *.actions.githubusercontent.com:443
+            *.blob.core.windows.net:443
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e  # v10.4.1
+        with:
+          enable-cache: false
+      # The snapshot "Agent upkeep" saves each week; the newest one is restored.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/agent-corpus.tar.zst
+          key: agent-corpus-none
+          restore-keys: agent-corpus-
+          fail-on-cache-miss: true
+      - name: Unpack the corpus
+        run: tar -C "$RUNNER_TEMP" -I zstd -xf ~/agent-corpus.tar.zst --no-same-owner corpus
+      - name: Find the latest Charmcraft release
+        id: release
+        run: |
+          version=$(python3 tools/sync_charmcraft_schemas.py --print-latest)
+          echo "Charmcraft $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Check the vendored schemas
+        id: schemas
+        continue-on-error: true
+        run: |
+          python3 tools/sync_charmcraft_schemas.py --check --version "$CHARMCRAFT_VERSION" \
+            > "$RUNNER_TEMP/schemas.txt" 2>&1 \
+            || { cat "$RUNNER_TEMP/schemas.txt"; exit 1; }
+          cat "$RUNNER_TEMP/schemas.txt"
+        env:
+          CHARMCRAFT_VERSION: ${{ steps.release.outputs.version }}
+      # Charmcraft doesn't build on every Python, so this one is pinned.
+      - name: Compare with Charmcraft's models
+        id: differential
+        continue-on-error: true
+        run: |
+          uv run --no-project --python 3.12 --with "charmcraft==$CHARMCRAFT_VERSION" --with-editable . \
+            python -I tools/charmcraft_differential.py \
+              --corpus "$RUNNER_TEMP/corpus" \
+              --known tools/charmcraft_differential_known.json \
+              --out "$RUNNER_TEMP/differential.jsonl" \
+            > "$RUNNER_TEMP/differential.txt" 2>&1 \
+            || { cat "$RUNNER_TEMP/differential.txt"; exit 1; }
+          cat "$RUNNER_TEMP/differential.txt"
+        env:
+          CHARMCRAFT_VERSION: ${{ steps.release.outputs.version }}
+      - name: Report
+        id: report
+        if: steps.schemas.outcome != 'success' || steps.differential.outcome != 'success'
+        run: |
+          {
+            echo "Charmcraft ${CHARMCRAFT_VERSION}, in [this run](${RUN_URL})."
+            if [ "$SCHEMAS" != success ]; then
+              echo
+              echo "The vendored Charmcraft schemas don't match Charmcraft ${CHARMCRAFT_VERSION}. Run \`make charmcraft-schemas CHARMCRAFT_VERSION=${CHARMCRAFT_VERSION}\`, then \`make rules-doc\` and the tests, and check whether the rule docstrings still describe what's checked."
+              echo
+              echo '```'
+              head -c 30000 "$RUNNER_TEMP/schemas.txt" || true
+              echo '```'
+            fi
+            if [ "$DIFFERENTIAL" != success ]; then
+              echo
+              echo "charmlint's validator and Charmcraft's models disagree about charms in the corpus. Each new disagreement is either something to port into CHARMCRAFT-004 or CHARMCRAFT-015, or a gap to add, with its reason, to \`tools/charmcraft_differential_known.json\`."
+              echo
+              echo '```'
+              head -c 30000 "$RUNNER_TEMP/differential.txt" || true
+              echo '```'
+            fi
+          } > "$RUNNER_TEMP/body.md"
+          delimiter="body-$(openssl rand -hex 16)"
+          {
+            echo "body<<$delimiter"
+            cat "$RUNNER_TEMP/body.md"
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
+          exit 1
+        env:
+          CHARMCRAFT_VERSION: ${{ steps.release.outputs.version }}
+          SCHEMAS: ${{ steps.schemas.outcome }}
+          DIFFERENTIAL: ${{ steps.differential.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+  report:
+    needs: check
+    if: always() && needs.check.result == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write  # To open the drift issue, or comment on it.
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: api.github.com:443
+      - name: Open an issue, or comment on the open one
+        run: |
+          if [ -n "$BODY" ]; then
+            printf '%s\n' "$BODY" > "$RUNNER_TEMP/body.md"
+          else
+            # The check stopped before it could say what drifted.
+            echo "The Charmcraft schema check failed before it finished: see [the run](${RUN_URL})." > "$RUNNER_TEMP/body.md"
+          fi
+          title="Charmcraft schemas have drifted"
+          number=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" \
+            --jq ".[] | select(.title == \"$title\" and .user.login == \"github-actions[bot]\" and .pull_request == null) | .number" | head -1)
+          if [ -n "$number" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" -F body=@"$RUNNER_TEMP/body.md" > /dev/null
+          else
+            gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$title" -F body=@"$RUNNER_TEMP/body.md" > /dev/null
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BODY: ${{ needs.check.outputs.body }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

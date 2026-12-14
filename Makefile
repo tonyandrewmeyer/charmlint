@@ -54,6 +54,12 @@ charmcraft-schemas:  ## Vendor Charmcraft's JSON schemas (CHARMCRAFT_VERSION, de
 charmcraft-schemas-check:  ## Fail if the vendored Charmcraft schemas differ from the release
 	python3 tools/sync_charmcraft_schemas.py --check $(if $(CHARMCRAFT_VERSION),--version $(CHARMCRAFT_VERSION))
 
+charmcraft-differential:  ## Compare charmlint's charmcraft.yaml validation with Charmcraft's models over the corpus
+	uv run --no-project --python 3.12 \
+		--with charmcraft==$(or $(CHARMCRAFT_VERSION),$(shell python3 -c 'import json; print(json.load(open("src/charmlint/_schemas/source.json"))["charmcraft"])')) \
+		--with-editable . python -I tools/charmcraft_differential.py \
+		--known tools/charmcraft_differential_known.json --out charmcraft-differential.jsonl $(CORPUS_ARGS)
+
 docs: rules-doc  ## Regenerate docs/reference/rules.md, then build the documentation site
 	$(MAKE) -C docs html
 

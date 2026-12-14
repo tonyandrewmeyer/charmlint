@@ -27,6 +27,10 @@ Usage::
     python3 tools/sync_charmcraft_schemas.py           # Latest release, write.
     python3 tools/sync_charmcraft_schemas.py --version 4.5.0
     python3 tools/sync_charmcraft_schemas.py --check   # Fail if out of date.
+    python3 tools/sync_charmcraft_schemas.py --print-latest
+
+"The latest release" is the newest one that is at least a week old, as uv
+won't install anything newer here (``exclude-newer`` in ``pyproject.toml``).
 
 The script itself is stdlib-only.
 """
@@ -34,15 +38,19 @@ The script itself is stdlib-only.
 from __future__ import annotations
 
 import argparse
+import datetime
 import difflib
 import json
 import pathlib
+import re
 import subprocess  # ruff: ignore[S404]
 import sys
 import urllib.request
 
 SCHEMA_DIR = pathlib.Path(__file__).resolve().parent.parent / "src" / "charmlint" / "_schemas"
 PYPI_URL = "https://pypi.org/pypi/charmcraft/json"
+# The same as `exclude-newer` in pyproject.toml, which uv applies here too.
+MINIMUM_AGE = datetime.timedelta(days=7)
 TAG_SCHEMA_URL = (
     "https://raw.githubusercontent.com/canonical/charmcraft/{version}/schema/charmcraft.json"
 )
@@ -101,7 +109,13 @@ def main() -> int:
     parser.add_argument(
         "--check", action="store_true", help="fail if the vendored schemas differ, write nothing"
     )
+    parser.add_argument(
+        "--print-latest", action="store_true", help="print the latest release's version, and stop"
+    )
     args = parser.parse_args()
+    if args.print_latest:
+        print(latest_release())
+        return 0
 
     version = args.version or latest_release()
     files = generate(version)
@@ -115,10 +129,29 @@ def main() -> int:
 
 
 def latest_release() -> str:
-    """The newest Charmcraft release on PyPI that isn't a pre-release or yanked."""
+    """The newest Charmcraft release on PyPI that is old enough to install.
+
+    Pre-releases and yanked releases don't count, and nor does a release
+    newer than ``exclude-newer`` in ``pyproject.toml`` (a week), which uv
+    would refuse to install here.
+    """
     with urllib.request.urlopen(PYPI_URL, timeout=60) as response:  # ruff: ignore[S310]
         data = json.load(response)
-    return data["info"]["version"]
+    cutoff = datetime.datetime.now(datetime.UTC) - MINIMUM_AGE
+    candidates = []
+    for version, files in data["releases"].items():
+        if not files or any(file["yanked"] for file in files):
+            continue
+        if not re.fullmatch(r"[0-9]+(\.[0-9]+)*", version):
+            continue
+        uploaded = min(
+            datetime.datetime.fromisoformat(file["upload_time_iso_8601"]) for file in files
+        )
+        if uploaded <= cutoff:
+            candidates.append(tuple(int(part) for part in version.split(".")))
+    if not candidates:
+        raise SystemExit("no Charmcraft release on PyPI is old enough to install")
+    return ".".join(str(part) for part in max(candidates))
 
 
 def generate(version: str) -> dict[str, str]:

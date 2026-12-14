@@ -92,6 +92,10 @@ For a rule PR:
 * Include the rule's tests, the `_rules/__init__.py` import if it adds a module, and the regenerated `docs/reference/rules.md`.
 * Put the corpus measurements in the PR description, counted as [Measure a rule over the corpus](#measure-a-rule-over-the-corpus) describes. If the false-positive rate isn't close to zero, tighten the rule and measure again.
 
+## Charmcraft's schemas
+
+CHARMCRAFT-004, CHARMCRAFT-015 and CHARMCRAFT-016 validate against JSON schemas vendored from Charmcraft in `src/charmlint/_schemas`, with a small validator in `src/charmlint/_schema.py`: charmlint never imports or runs Charmcraft itself. `make charmcraft-schemas` vendors them from the latest Charmcraft release (or `CHARMCRAFT_VERSION`), and `make charmcraft-schemas-check` fails if they're out of date. `make charmcraft-differential` validates every charm in the corpus with both Charmcraft's own models and charmlint, and fails on a disagreement that isn't listed, with its reason, in `tools/charmcraft_differential_known.json`. Both run weekly in `.github/workflows/charmcraft-schema.yaml`, which opens an issue when something drifts.
+
 ## Measure a rule over the corpus
 
 A new or changed rule is reviewed on its true-positive / false-positive rate over the charms in the [hyrum](https://github.com/canonical/hyrum) cache (`~/.cache/hyrum/charms` by default), not just on its unit tests. The cache isn't a curated corpus: it holds build trees, vendored copies, and the same charm mirrored under more than one owner. The numbers only mean something if everyone counts the same way, so use `make corpus`, which runs every rule in your working tree over the cache:

@@ -1,0 +1,7 @@
+{
+  "cloudkitty": "Charmcraft's YAML loader refuses a duplicate key; charmlint's keeps the last one",
+  "grafana-agent": "A part uses advanced grammar ('on <arch>'), which Charmcraft resolves before it validates, but the bare models refuse",
+  "microceph": "A part uses advanced grammar ('on <arch>'), which Charmcraft resolves before it validates, but the bare models refuse",
+  "opentelemetry-collector": "A part uses advanced grammar ('on <arch>'), which Charmcraft resolves before it validates, but the bare models refuse",
+  "velero-operator": "A part uses advanced grammar ('on <arch>'), which Charmcraft resolves before it validates, but the bare models refuse"
+}
