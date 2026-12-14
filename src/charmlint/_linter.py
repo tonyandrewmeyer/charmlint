@@ -100,6 +100,9 @@ def build_context(charm_dir: pathlib.Path) -> models.CharmContext:
     charmcraft = _yaml.load(charm_dir / "charmcraft.yaml")
     legacy = _yaml.load(charm_dir / "metadata.yaml")
     metadata = _yaml.merge(charmcraft, legacy) if charmcraft else legacy
+    # The same files, assembled the way Charmcraft's preprocessing does, for
+    # the rules that check what Charmcraft itself validates.
+    charmcraft_project = _yaml.charmcraft_project(charm_dir, charmcraft, legacy)
 
     # Load actions (charmcraft.yaml or actions.yaml).
     actions = metadata.get("actions")
@@ -150,6 +153,7 @@ def build_context(charm_dir: pathlib.Path) -> models.CharmContext:
         actions=actions,
         config_options=config_options,
         config_section=config_section,
+        charmcraft_project=charmcraft_project,
         pyproject=pyproject,
         python_files=python_files,
         python_sources=python_sources,

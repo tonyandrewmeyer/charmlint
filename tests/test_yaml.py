@@ -4,6 +4,7 @@ import pathlib
 
 import pytest
 
+from charmlint import _models as models
 from charmlint import _yaml
 from charmlint._models import Yaml
 
@@ -273,3 +274,85 @@ class TestPartPlugin:
     def test_non_string_part_name_is_none(self, tmp_path: pathlib.Path):
         # An unquoted ``on:`` key is the boolean ``True`` under YAML 1.1.
         assert _yaml.part_plugin(True, self._part(tmp_path, "on: {}")) is None
+
+
+class TestCharmcraftProject:
+    """Assembling the project the way Charmcraft's preprocessing does."""
+
+    def _project(self, charm: pathlib.Path) -> models.CharmcraftProject | None:
+        return _yaml.charmcraft_project(
+            charm, _yaml.load(charm / "charmcraft.yaml"), _yaml.load(charm / "metadata.yaml")
+        )
+
+    def test_only_type_charm_without_extensions(self, tmp_path: pathlib.Path):
+        _write(tmp_path, "charmcraft.yaml", "name: x\n")
+        assert self._project(tmp_path) is None
+        _write(tmp_path, "charmcraft.yaml", "type: charm\nextensions: [flask-framework]\n")
+        assert self._project(tmp_path) is None
+        _write(tmp_path, "charmcraft.yaml", "type: charm\n")
+        assert self._project(tmp_path) is not None
+
+    def test_bases_charm_without_parts_gets_the_default_part(self, tmp_path: pathlib.Path):
+        _write(tmp_path, "charmcraft.yaml", "type: charm\nbases: []\n")
+        project = self._project(tmp_path)
+        assert project is not None
+        assert project.data["parts"].value == {"charm": {"plugin": "charm", "source": "."}}
+        _write(tmp_path, "charmcraft.yaml", "type: charm\nplatforms: {}\n")
+        project = self._project(tmp_path)
+        assert project is not None
+        assert "parts" not in project.data
+
+    def test_only_three_fields_come_from_metadata_yaml(self, tmp_path: pathlib.Path):
+        _write(tmp_path, "charmcraft.yaml", "type: charm\n")
+        _write(tmp_path, "metadata.yaml", "name: x\nsummary: s\nrequires: {a: {}}\n")
+        project = self._project(tmp_path)
+        assert project is not None
+        assert project.data.value == {"type": "charm", "name": "x", "summary": "s"}
+        assert project.data["summary"].source == "metadata.yaml"
+        assert project.data["summary"].line == 2
+        assert project.problems == ()
+
+    def test_field_in_both_files_is_a_problem(self, tmp_path: pathlib.Path):
+        _write(tmp_path, "charmcraft.yaml", "type: charm\nname: x\n")
+        _write(tmp_path, "metadata.yaml", "name: y\n")
+        project = self._project(tmp_path)
+        assert project is not None
+        assert [(p.node.source, p.node.line) for p in project.problems] == [("charmcraft.yaml", 2)]
+        assert project.data["name"].value == "x"
+
+    def test_empty_metadata_yaml_is_a_problem(self, tmp_path: pathlib.Path):
+        _write(tmp_path, "charmcraft.yaml", "type: charm\n")
+        _write(tmp_path, "metadata.yaml", "")
+        project = self._project(tmp_path)
+        assert project is not None
+        assert len(project.problems) == 1
+
+    def test_config_and_actions_files_are_merged(self, tmp_path: pathlib.Path):
+        _write(tmp_path, "charmcraft.yaml", "type: charm\n")
+        _write(tmp_path, "config.yaml", "options:\n  a: {type: int}\n")
+        _write(tmp_path, "actions.yaml", "go: {}\n")
+        project = self._project(tmp_path)
+        assert project is not None
+        assert project.data["config"].source == "config.yaml"
+        assert project.data["config"]["options"]["a"].line == 2
+        assert project.data["actions"].value == {"go": {}}
+
+    def test_empty_files(self, tmp_path: pathlib.Path):
+        """An empty config.yaml is an explicit null; an empty actions.yaml adds nothing."""
+        _write(tmp_path, "charmcraft.yaml", "type: charm\n")
+        _write(tmp_path, "config.yaml", "")
+        _write(tmp_path, "actions.yaml", "")
+        project = self._project(tmp_path)
+        assert project is not None
+        assert "config" in project.data
+        assert project.data["config"].value is None
+        assert "actions" not in project.data
+
+    @pytest.mark.parametrize("section", ["config", "actions"])
+    def test_section_next_to_its_file_is_a_problem(self, tmp_path: pathlib.Path, section: str):
+        _write(tmp_path, "charmcraft.yaml", f"type: charm\n{section}: {{}}\n")
+        _write(tmp_path, f"{section}.yaml", "{}\n")
+        project = self._project(tmp_path)
+        assert project is not None
+        assert len(project.problems) == 1
+        assert section in project.problems[0].message

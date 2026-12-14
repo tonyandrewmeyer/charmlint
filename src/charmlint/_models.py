@@ -123,6 +123,34 @@ class Yaml:
         return (self.children or {}).items()
 
 
+@dataclasses.dataclass(frozen=True)
+class ProjectProblem:
+    """A reason Charmcraft refuses a project before it validates it.
+
+    Charmcraft's preprocessing refuses, for example, a ``config`` section in
+    ``charmcraft.yaml`` next to a ``config.yaml``. ``node`` is the value the
+    problem is about, which gives the file and line to report.
+    """
+
+    message: str
+    node: Yaml
+
+
+@dataclasses.dataclass(frozen=True)
+class CharmcraftProject:
+    """A charm project as Charmcraft validates it.
+
+    ``data`` is ``charmcraft.yaml`` after Charmcraft's preprocessing has
+    merged ``name``, ``summary`` and ``description`` from ``metadata.yaml``,
+    the whole of ``config.yaml`` as ``config``, and ``actions.yaml`` as
+    ``actions``. Every value keeps the file it was read from. ``problems``
+    are the ways that preprocessing itself fails.
+    """
+
+    data: Yaml
+    problems: tuple[ProjectProblem, ...] = ()
+
+
 class Severity(enum.StrEnum):
     """Diagnostic severity level."""
 
@@ -262,6 +290,9 @@ class CharmContext:
     # reach these through ``charm_sources()`` or ``modules()``, which select
     # by scope.
     python_modules: list[Module] = dataclasses.field(default_factory=list)
+    # The project as Charmcraft validates it, for a ``type: charm`` project
+    # that doesn't use ``extensions``; ``None`` for anything else.
+    charmcraft_project: CharmcraftProject | None = None
     readme_content: str = ""
     has_tests_unit: bool = False
     has_tests_integration: bool = False

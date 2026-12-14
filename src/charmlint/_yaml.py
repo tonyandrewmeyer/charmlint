@@ -124,6 +124,94 @@ def merge(primary: models.Yaml, fallback: models.Yaml) -> models.Yaml:
     )
 
 
+def charmcraft_project(
+    charm_dir: pathlib.Path, charmcraft: models.Yaml, metadata: models.Yaml
+) -> models.CharmcraftProject | None:
+    """Assemble the project Charmcraft validates, the way its preprocessing does.
+
+    *charmcraft* and *metadata* are the charm's loaded ``charmcraft.yaml`` and
+    ``metadata.yaml``. Follows ``from_yaml_file`` and ``charmcraft/preprocess.py``
+    in Charmcraft:
+
+    * A charm with ``bases`` and no ``parts`` gets the default ``charm`` part.
+    * ``name``, ``summary`` and ``description`` are taken from
+      ``metadata.yaml``, and nothing else in it: Charmcraft reads the rest of
+      that file as it stands when it packs the charm, without validating it.
+      A field in both files is a problem.
+    * The whole of ``config.yaml`` becomes ``config``, and ``actions.yaml``
+      (if it holds a non-empty mapping) becomes ``actions``. Either file next
+      to the same section in ``charmcraft.yaml`` is a problem.
+
+    Returns ``None`` for anything that isn't a ``type: charm`` project, and for
+    a project that uses ``extensions``: Charmcraft expands those before it
+    validates, and guessing at the expansion would report on a project that
+    isn't the one Charmcraft checks.
+    """
+    if charmcraft.get("type").value != "charm" or "extensions" in charmcraft:
+        return None
+    children = dict(charmcraft.children or {})
+    problems: list[models.ProjectProblem] = []
+    source = charmcraft.source
+
+    if not charmcraft.get("parts").value and "bases" in children:
+        children["parts"] = _synthesised({"charm": {"plugin": "charm", "source": "."}}, source)
+
+    if metadata.present:
+        for field in ("name", "summary", "description"):
+            if field not in metadata:
+                continue
+            if field in children:
+                problems.append(
+                    models.ProjectProblem(
+                        f"'{field}' is in both charmcraft.yaml and metadata.yaml, "
+                        "which Charmcraft refuses",
+                        children[field],
+                    )
+                )
+                continue
+            children[field] = metadata[field]
+    elif (charm_dir / "metadata.yaml").is_file():
+        problems.append(
+            models.ProjectProblem("metadata.yaml is empty, which Charmcraft refuses", charmcraft)
+        )
+
+    for section, file_name in (("config", "config.yaml"), ("actions", "actions.yaml")):
+        path = charm_dir / file_name
+        if not path.is_file():
+            continue
+        if section in children:
+            problems.append(
+                models.ProjectProblem(
+                    f"'{section}' is in charmcraft.yaml, but there is also a {file_name}, "
+                    "which Charmcraft refuses",
+                    children[section],
+                )
+            )
+            continue
+        loaded = load(path)
+        if section == "config":
+            # An empty config.yaml is an explicit ``config: null``.
+            children[section] = loaded if loaded.present else _synthesised(None, file_name)
+        elif loaded.value:
+            children[section] = loaded
+
+    data = models.Yaml(
+        value={key: node.value for key, node in children.items()},
+        source=source,
+        line=charmcraft.line,
+        children=children,
+    )
+    return models.CharmcraftProject(data=data, problems=tuple(problems))
+
+
+def _synthesised(value: Any, source: str) -> models.Yaml:
+    """Wrap a value that preprocessing adds, which has no line of its own."""
+    if isinstance(value, dict):
+        children = {key: _synthesised(child, source) for key, child in value.items()}
+        return models.Yaml(value=value, source=source, children=children)
+    return models.Yaml(value=value, source=source)
+
+
 def option_type(option: models.Yaml) -> str | None:
     """The type a config option declares, or ``None`` if it declares none.
 
