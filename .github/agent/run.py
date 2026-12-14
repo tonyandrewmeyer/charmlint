@@ -2009,6 +2009,9 @@ def corpus_run(tree: pathlib.Path, out: pathlib.Path, corpus: pathlib.Path) -> l
             os.environ.get("CLA_CORPUS_PYTHON", "3.14"),
             "--with",
             "pyyaml",
+            # The terraform extra, so the Terraform rules run over the corpus.
+            "--with",
+            "python-hcl2",
             "python",
             "-I",
             str(CORPUS_RUN),
