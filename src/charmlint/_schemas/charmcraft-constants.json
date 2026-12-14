@@ -1,0 +1,31 @@
+{
+  "legacy-bases": [
+    "almalinux@9",
+    "ubuntu@18.04",
+    "ubuntu@20.04",
+    "ubuntu@22.04"
+  ],
+  "charm-plugin-bases": [
+    "almalinux@9",
+    "ubuntu@18.04",
+    "ubuntu@20.04",
+    "ubuntu@22.04",
+    "ubuntu@24.04",
+    "ubuntu@24.10",
+    "ubuntu@25.04"
+  ],
+  "reactive-plugin-bases": [
+    "almalinux@9",
+    "ubuntu@18.04",
+    "ubuntu@20.04",
+    "ubuntu@22.04",
+    "ubuntu@24.04",
+    "ubuntu@24.10",
+    "ubuntu@25.04"
+  ],
+  "devel-bases": [
+    "ubuntu@25.04",
+    "ubuntu@25.10",
+    "ubuntu@26.10"
+  ]
+}

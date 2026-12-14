@@ -1,0 +1,252 @@
+{
+  "$defs": {
+    "JujuBooleanOption": {
+      "additionalProperties": false,
+      "description": "A Juju option field containing a boolean value.",
+      "properties": {
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default"
+        },
+        "type": {
+          "const": "boolean",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "JujuBooleanOption",
+      "type": "object"
+    },
+    "JujuFloatOption": {
+      "additionalProperties": false,
+      "description": "A Juju option field containing a floating-point number.",
+      "properties": {
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default"
+        },
+        "type": {
+          "const": "float",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "JujuFloatOption",
+      "type": "object"
+    },
+    "JujuIntOption": {
+      "additionalProperties": false,
+      "description": "A Juju option field containing an integer.",
+      "properties": {
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default"
+        },
+        "type": {
+          "const": "int",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "JujuIntOption",
+      "type": "object"
+    },
+    "JujuSecretOption": {
+      "additionalProperties": false,
+      "description": "A Juju option field containing a secret ID.",
+      "properties": {
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "pattern": "^secret:[a-z0-9]{20}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default"
+        },
+        "type": {
+          "const": "secret",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "JujuSecretOption",
+      "type": "object"
+    },
+    "JujuStringOption": {
+      "additionalProperties": false,
+      "description": "A Juju option field containing a string.",
+      "properties": {
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default"
+        },
+        "type": {
+          "const": "string",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "JujuStringOption",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Juju configs for charms.\n\nSee also: https://juju.is/docs/sdk/config\nand: https://juju.is/docs/sdk/config-yaml",
+  "properties": {
+    "options": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "discriminator": {
+              "mapping": {
+                "boolean": "#/$defs/JujuBooleanOption",
+                "float": "#/$defs/JujuFloatOption",
+                "int": "#/$defs/JujuIntOption",
+                "secret": "#/$defs/JujuSecretOption",
+                "string": "#/$defs/JujuStringOption"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/JujuStringOption"
+              },
+              {
+                "$ref": "#/$defs/JujuIntOption"
+              },
+              {
+                "$ref": "#/$defs/JujuFloatOption"
+              },
+              {
+                "$ref": "#/$defs/JujuBooleanOption"
+              },
+              {
+                "$ref": "#/$defs/JujuSecretOption"
+              }
+            ]
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Options"
+    }
+  },
+  "title": "JujuConfig",
+  "type": "object"
+}

@@ -1,0 +1,7 @@
+{
+  "charmcraft": "4.5.0",
+  "charmcraft.json": "https://raw.githubusercontent.com/canonical/charmcraft/4.5.0/schema/charmcraft.json",
+  "juju-config.json": "charmcraft.models.config.JujuConfig.model_json_schema()",
+  "juju-actions.json": "charmcraft.models.actions.JujuActions.model_json_schema(), with the action name validator added as propertyNames",
+  "charmcraft-constants.json": "charmcraft.const: the bases that a validator in charmcraft.models.project checks against"
+}
