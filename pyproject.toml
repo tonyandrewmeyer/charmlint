@@ -26,6 +26,15 @@ dependencies = [
     "pyyaml>=6.0",
 ]
 
+[project.optional-dependencies]
+# Parsing the Terraform modules a charm ships. Without it, the Terraform
+# rules skip and the CLI says so. charmlint imports lark directly as well as
+# through python-hcl2, so it is listed too.
+terraform = [
+    "python-hcl2>=8.1.4",
+    "lark>=1.1.5",
+]
+
 [dependency-groups]
 dev = [
     "pytest>=9.0.3",
@@ -38,6 +47,8 @@ dev = [
     "ty==0.0.115",
     "zizmor==1.33.1",
     "check-jsonschema>=0.39.0",
+    # The tests exercise the Terraform rules, so the dev environment has the extra.
+    "charmlint[terraform]",
 ]
 
 [project.scripts]
