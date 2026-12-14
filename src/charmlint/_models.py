@@ -228,6 +228,179 @@ class Module:
         yield from self.walk(ast.FunctionDef, ast.AsyncFunctionDef)
 
 
+@dataclasses.dataclass(frozen=True)
+class TerraformAttribute:
+    """One ``name = value`` argument in a Terraform block, with its provenance.
+
+    ``value`` is the argument's value as plain Python. A literal is the
+    value it spells: a string without its quotes, a number, a bool, or
+    ``None`` for ``null``. An object is a ``dict`` and a tuple a ``list``,
+    with their elements converted the same way. Anything else, such as a
+    reference, a function call or an interpolated string, is its HCL text
+    wrapped in ``${...}``, so ``value = juju_application.app.name`` reads as
+    ``"${juju_application.app.name}"`` and a rule can tell the resource
+    object (``"${juju_application.app}"``) from one of its attributes. A
+    heredoc is its text, already dedented.
+
+    ``source`` is the charm-relative POSIX path of the ``.tf`` file, and
+    ``line`` and ``end_line`` the 1-based lines the argument starts and ends
+    on, which differ for a value written over several lines. Lines are not
+    carried below the argument: a finding about one key of an object value
+    anchors to the argument that holds it.
+    """
+
+    name: str
+    value: Any
+    source: str
+    line: int
+    end_line: int
+
+
+@dataclasses.dataclass(frozen=True)
+class TerraformBlock:
+    """One Terraform block, such as a resource, a variable or a nested ``charm`` block.
+
+    ``type`` is the block's keyword (``resource``, ``variable``, ``charm``),
+    and ``labels`` the quoted labels after it, so a
+    ``resource "juju_application" "app"`` block has the labels
+    ``("juju_application", "app")``. ``attributes`` holds the block's
+    arguments by name and ``blocks`` its nested blocks in the order they are
+    written. ``source``, ``line`` and ``end_line`` are as for
+    :class:`TerraformAttribute`, and span the whole block.
+    """
+
+    type: str
+    labels: tuple[str, ...]
+    attributes: dict[str, TerraformAttribute]
+    blocks: tuple["TerraformBlock", ...]
+    source: str
+    line: int
+    end_line: int
+
+    @property
+    def name(self) -> str:
+        """The block's last label: a resource's, variable's or output's own name.
+
+        Empty for a block with no labels, such as ``terraform`` or ``locals``.
+        """
+        return self.labels[-1] if self.labels else ""
+
+    def get(self, name: str) -> TerraformAttribute | None:
+        """Return the argument called *name*, or ``None`` when the block does not set it."""
+        return self.attributes.get(name)
+
+    def nested(self, block_type: str) -> Iterator["TerraformBlock"]:
+        """Yield the blocks of *block_type* directly inside this one."""
+        for block in self.blocks:
+            if block.type == block_type:
+                yield block
+
+
+class TerraformModuleKind(enum.StrEnum):
+    """What a Terraform module deploys.
+
+    A ``CHARM`` module deploys the charm itself: it has a
+    ``juju_application`` resource, and neither creates a model nor calls
+    another module. Anything else is a ``PRODUCT`` module, which composes
+    charms (often by calling their charm modules) into a deployment.
+    """
+
+    CHARM = "charm"
+    PRODUCT = "product"
+
+
+@dataclasses.dataclass(frozen=True)
+class TerraformModule:
+    """One Terraform module a charm ships, merged across its ``*.tf`` files.
+
+    Terraform treats every ``*.tf`` file in a directory as one module, so a
+    variable declared in ``variables.tf`` and the resource that uses it in
+    ``main.tf`` are in the same module, and the accessors here look across
+    all of them. Each block keeps the file it came from in its ``source``.
+
+    ``directory`` is the module's directory, charm-relative and in POSIX
+    form (``"terraform"``, or ``"."`` for a module at the charm's root), and
+    ``files`` the charm-relative paths of its ``.tf`` files in name order.
+    ``blocks`` holds every top-level block, file by file.
+    """
+
+    directory: str
+    kind: TerraformModuleKind
+    files: tuple[str, ...]
+    blocks: tuple[TerraformBlock, ...]
+
+    @property
+    def main(self) -> str:
+        """The charm-relative path of the module's ``main.tf``.
+
+        The file to anchor a finding about the module as a whole, such as
+        a missing output, which has no block of its own to point at.
+        """
+        return str(pathlib.PurePosixPath(self.directory) / "main.tf")
+
+    def blocks_of(self, block_type: str) -> Iterator[TerraformBlock]:
+        """Yield the top-level blocks of *block_type*, such as ``terraform`` or ``locals``."""
+        for block in self.blocks:
+            if block.type == block_type:
+                yield block
+
+    def resources(self, *resource_types: str) -> Iterator[TerraformBlock]:
+        """Yield the ``resource`` blocks, restricted to *resource_types*.
+
+        With no types given, yields every resource.
+        """
+        return self._labelled("resource", resource_types)
+
+    def data_sources(self, *data_types: str) -> Iterator[TerraformBlock]:
+        """Yield the ``data`` blocks, restricted to *data_types*.
+
+        With no types given, yields every data source.
+        """
+        return self._labelled("data", data_types)
+
+    def variables(self) -> dict[str, TerraformBlock]:
+        """Return the ``variable`` blocks by name."""
+        return {block.name: block for block in self.blocks_of("variable")}
+
+    def outputs(self) -> dict[str, TerraformBlock]:
+        """Return the ``output`` blocks by name."""
+        return {block.name: block for block in self.blocks_of("output")}
+
+    def module_calls(self) -> dict[str, TerraformBlock]:
+        """Return the ``module`` blocks, the calls to other modules, by name."""
+        return {block.name: block for block in self.blocks_of("module")}
+
+    def providers(self) -> Iterator[TerraformBlock]:
+        """Yield the ``provider`` blocks, which configure a provider.
+
+        A provider can be configured more than once, under different
+        aliases, so these are not keyed by name.
+        """
+        return self.blocks_of("provider")
+
+    def required_providers(self) -> dict[str, TerraformAttribute]:
+        """Return each provider requirement by its local name.
+
+        Gathered from every ``required_providers`` block in every
+        ``terraform`` block. An entry's value is normally a ``dict`` with
+        ``source`` and ``version`` keys, such as
+        ``{"source": "juju/juju", "version": "~> 1.0"}``.
+        """
+        return {
+            name: attribute
+            for settings in self.blocks_of("terraform")
+            for requirements in settings.nested("required_providers")
+            for name, attribute in requirements.attributes.items()
+        }
+
+    def _labelled(
+        self, block_type: str, first_labels: tuple[str, ...]
+    ) -> Iterator[TerraformBlock]:
+        for block in self.blocks_of(block_type):
+            if not first_labels or (block.labels and block.labels[0] in first_labels):
+                yield block
+
+
 @dataclasses.dataclass
 class CharmContext:
     """All the data a rule needs, loaded once by the linter engine."""
@@ -265,6 +438,28 @@ class CharmContext:
     readme_content: str = ""
     has_tests_unit: bool = False
     has_tests_integration: bool = False
+    # Every Terraform module found under the charm, parsed once by the
+    # linter core. Rules should reach these through ``terraform_modules()``,
+    # which selects by kind. Empty when the optional ``terraform`` extra is
+    # not installed, so a Terraform rule needs no check of its own for it.
+    terraform: list[TerraformModule] = dataclasses.field(default_factory=list)
+    # The charm-relative directories of the Terraform modules that were
+    # found but not parsed, because the ``terraform`` extra is not
+    # installed. The linter core reports these, not the rules.
+    unparsed_terraform: list[str] = dataclasses.field(default_factory=list)
+    # Files that could not be loaded but did not stop the charm being
+    # linted, such as a ``.tf`` file that does not parse. The linter core
+    # reports each one as a FATAL diagnostic beside the rules' findings.
+    load_failures: list[Diagnostic] = dataclasses.field(default_factory=list)
+
+    def terraform_modules(self, *kinds: TerraformModuleKind) -> Iterator[TerraformModule]:
+        """Yield the parsed Terraform modules, restricted to *kinds*.
+
+        With no kinds given, yields every module.
+        """
+        for module in self.terraform:
+            if not kinds or module.kind in kinds:
+                yield module
 
     def modules(self, *scopes: Scope) -> Iterator[Module]:
         """Yield the parsed modules, restricted to *scopes*.
@@ -294,6 +489,10 @@ class LintReport:
     by_severity: dict[Severity, list[Diagnostic]] = dataclasses.field(
         default_factory=lambda: {s: [] for s in Severity}
     )
+    # Things the user should know about the run that are not findings,
+    # such as checks that were skipped. Each is reported once per run, not
+    # once per charm, and none of them affects the exit code.
+    notes: list[str] = dataclasses.field(default_factory=list)
 
     @classmethod
     def from_diagnostics(

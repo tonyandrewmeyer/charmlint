@@ -4,7 +4,7 @@ import contextlib
 import dataclasses
 import pathlib
 
-from . import _ast, _config, _discovery, _noqa, _rules, _selectors, _toml, _yaml
+from . import _ast, _config, _discovery, _noqa, _rules, _selectors, _terraform, _toml, _yaml
 from . import _models as models
 
 
@@ -144,6 +144,11 @@ def build_context(charm_dir: pathlib.Path) -> models.CharmContext:
 
     has_unit, has_integration = _check_tests(charm_dir)
 
+    # Parse the Terraform modules the charm ships. A module that does not
+    # parse is reported, but unlike a broken charmcraft.yaml it does not stop
+    # the rest of the charm being linted: no other rule reads it.
+    terraform, unparsed_terraform, load_failures = _load_terraform(charm_dir)
+
     return models.CharmContext(
         charm_dir=charm_dir,
         metadata=metadata,
@@ -157,6 +162,9 @@ def build_context(charm_dir: pathlib.Path) -> models.CharmContext:
         readme_content=readme_content,
         has_tests_unit=has_unit,
         has_tests_integration=has_integration,
+        terraform=terraform,
+        unparsed_terraform=unparsed_terraform,
+        load_failures=load_failures,
     )
 
 
@@ -170,6 +178,42 @@ def _mapping_or_absent(node: models.Yaml) -> models.Yaml:
     if isinstance(node.value, dict):
         return node
     return models.Yaml.absent(node.source)
+
+
+def _load_terraform(
+    charm_dir: pathlib.Path,
+) -> tuple[list[models.TerraformModule], list[str], list[models.Diagnostic]]:
+    """Find and parse the charm's Terraform modules.
+
+    Returns the modules that parsed, the directories of the modules that
+    were found but could not be parsed because the ``terraform`` extra is
+    not installed, and a FATAL diagnostic for each module with a file that
+    would not load.
+    """
+    directories = _terraform.discover(charm_dir)
+    if not _terraform.AVAILABLE:
+        return [], [d.relative_to(charm_dir).as_posix() for d in directories], []
+    modules: list[models.TerraformModule] = []
+    failures: list[models.Diagnostic] = []
+    for directory in directories:
+        try:
+            modules.append(_terraform.load(charm_dir, directory))
+        except _yaml.FileLoadError as exc:
+            failures.append(_fatal(exc, charm_dir))
+    return modules, [], failures
+
+
+def _fatal(exc: _yaml.FileLoadError, charm_dir: pathlib.Path) -> models.Diagnostic:
+    """Return the FATAL diagnostic for a file that could not be loaded."""
+    return models.Diagnostic(
+        rule_id="FATAL",
+        severity=models.Severity.ERROR,
+        message=f"Could not load {exc.path.name}: {exc.reason}",
+        path=str(exc.path.relative_to(charm_dir))
+        if exc.path.is_relative_to(charm_dir)
+        else str(exc.path),
+        line=exc.line,
+    )
 
 
 def _should_run_rule(rule: _rules.Rule, config: _config.LintConfig) -> bool:
@@ -212,24 +256,18 @@ def _effective_severity(rule: _rules.Rule, config: _config.LintConfig) -> models
     return None
 
 
-def _lint_charm(charm_dir: pathlib.Path, config: _config.LintConfig) -> list[models.Diagnostic]:
+def _lint_charm(
+    charm_dir: pathlib.Path, config: _config.LintConfig
+) -> tuple[list[models.Diagnostic], list[str]]:
     """Run the enabled rules against one charm, and apply its ``noqa`` directives.
 
-    Diagnostic paths are relative to *charm_dir*, as a rule reports them.
+    Returns the diagnostics, with paths relative to *charm_dir* as a rule
+    reports them, and the notes the run has for the user about this charm.
     """
     try:
         context = build_context(charm_dir)
     except _yaml.FileLoadError as exc:
-        return [
-            models.Diagnostic(
-                rule_id="FATAL",
-                severity=models.Severity.ERROR,
-                message=f"Could not load {exc.path.name}: {exc.reason}",
-                path=str(exc.path.relative_to(charm_dir))
-                if exc.path.is_relative_to(charm_dir)
-                else str(exc.path),
-            )
-        ]
+        return [_fatal(exc, charm_dir)], []
 
     if not context.metadata:
         return [
@@ -238,7 +276,11 @@ def _lint_charm(charm_dir: pathlib.Path, config: _config.LintConfig) -> list[mod
                 severity=models.Severity.ERROR,
                 message="No charmcraft.yaml or metadata.yaml found — is this a charm directory?",
             )
-        ]
+        ], []
+
+    notes: list[str] = []
+    if context.unparsed_terraform:
+        notes.append(_terraform.SKIPPED_NOTE)
 
     all_diagnostics: list[models.Diagnostic] = []
 
@@ -267,7 +309,9 @@ def _lint_charm(charm_dir: pathlib.Path, config: _config.LintConfig) -> list[mod
 
         all_diagnostics.extend(diagnostics)
 
-    return _apply_noqa(charm_dir, all_diagnostics)
+    # A file that would not load is reported whatever the configuration
+    # says, like any other FATAL, and no suppression comment can hide it.
+    return _apply_noqa(charm_dir, all_diagnostics) + context.load_failures, notes
 
 
 def _prefixed(
@@ -321,19 +365,28 @@ def lint(
         )
 
     if charm_dirs == [path]:
-        return models.LintReport.from_diagnostics(
-            charm_dir=path, diagnostics=_lint_charm(path, config)
-        )
+        diagnostics, notes = _lint_charm(path, config)
+        report = models.LintReport.from_diagnostics(charm_dir=path, diagnostics=diagnostics)
+        report.notes.extend(notes)
+        return report
 
-    diagnostics: list[models.Diagnostic] = []
+    diagnostics = []
+    notes = []
     for charm_dir in charm_dirs:
-        diagnostics.extend(_prefixed(d, charm_dir, path) for d in _lint_charm(charm_dir, config))
-    return models.LintReport.from_diagnostics(charm_dir=path, diagnostics=diagnostics)
+        charm_diagnostics, charm_notes = _lint_charm(charm_dir, config)
+        diagnostics.extend(_prefixed(d, charm_dir, path) for d in charm_diagnostics)
+        # Each note is said once per run, however many charms it applies to.
+        notes.extend(note for note in charm_notes if note not in notes)
+    report = models.LintReport.from_diagnostics(charm_dir=path, diagnostics=diagnostics)
+    report.notes.extend(notes)
+    return report
 
 
 # The files scanned for suppression comments. The bare ``noqa`` forms
-# are honoured only in YAML: in a Python file such a comment is ruff's.
-_NOQA_SUFFIXES = frozenset({".yaml", ".yml", ".py"})
+# are honoured only in YAML: in a Python file such a comment is ruff's, and
+# Terraform has no history of them to keep. HCL's ``//`` comments are not
+# scanned, only ``#`` ones.
+_NOQA_SUFFIXES = frozenset({".yaml", ".yml", ".py", ".tf"})
 _LEGACY_NOQA_SUFFIXES = frozenset({".yaml", ".yml"})
 
 
@@ -342,7 +395,7 @@ def _apply_noqa(
 ) -> list[models.Diagnostic]:
     """Drop diagnostics silenced by a suppression comment in their file.
 
-    Only YAML and Python files are scanned. A diagnostic with no path, or
+    Only YAML, Python and Terraform files are scanned. A diagnostic with no path, or
     one in another kind of file, or in an unreadable one, is always kept.
     """
     cache: dict[str, _noqa.FileNoqa | None] = {}

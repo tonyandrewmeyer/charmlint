@@ -22,6 +22,15 @@ uv add --dev charmlint
 uv run charmlint
 ```
 
+To also lint the Terraform modules a charm ships (the `TERRAFORM` rules), install the `terraform` extra, which adds [python-hcl2](https://pypi.org/project/python-hcl2/):
+
+```bash
+uvx --from 'charmlint[terraform]' charmlint /path/to/charm
+uv add --dev 'charmlint[terraform]'
+```
+
+Without the extra, the Terraform rules are skipped, and charmlint prints a note saying so when a charm has a Terraform module.
+
 charmlint doesn't follow SemVer: a minor release can add or tighten rules, so an upgrade may turn a clean run into a failing one. If you set version bounds, see [Versioning](docs/explanation/versioning.md#pinning-charmlint) for how to pin.
 
 Common options:

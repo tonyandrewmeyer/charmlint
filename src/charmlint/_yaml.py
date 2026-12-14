@@ -27,12 +27,16 @@ class FileLoadError(Exception):
     failure to turn a present file into usable data. Distinct from the
     absent-file case so the linter can tell the user which file is
     broken instead of falsely claiming the manifest is missing.
+
+    *line* is the 1-based line the failure was found on, when the parser
+    says.
     """
 
-    def __init__(self, path: pathlib.Path, reason: str) -> None:
+    def __init__(self, path: pathlib.Path, reason: str, *, line: int | None = None):
         super().__init__(f"{path.name}: {reason}")
         self.path = path
         self.reason = reason
+        self.line = line
 
 
 def load(path: pathlib.Path) -> models.Yaml:

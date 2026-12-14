@@ -11,6 +11,14 @@ myst:
    :prog: charmlint
 ```
 
+## Notes
+
+charmlint prints a line starting `note:` to standard error when it has something to say about the run that isn't a finding. Notes go to standard error in every output format, so they never break JSON or SARIF output, and `--quiet` hides them. A note never changes the exit code.
+
+| Note | Meaning |
+|---|---|
+| `Terraform module found but not checked` | A charm has a Terraform module, but the `terraform` extra isn't installed, so the `TERRAFORM` rules didn't run. Install `charmlint[terraform]` to run them. |
+
 ## Exit codes
 
 | Code | Meaning |

@@ -192,7 +192,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--quiet",
         action="store_true",
-        help="Suppress the summary line. Diagnostics and errors still print.",
+        help="Suppress the summary line and notes. Diagnostics and errors still print.",
     )
     parser.add_argument(
         "--verbose",
@@ -298,6 +298,12 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 # Empty-state message goes to stderr; exit code stays zero.
                 print(summary, file=sys.stderr)
+
+    # Notes go to stderr in every format, so they never corrupt machine-readable
+    # output, and --quiet drops them with the summary.
+    if not args.quiet:
+        for note in report.notes:
+            print(f"note: {note}", file=sys.stderr)
 
     # Exit codes.
     if report.error_count > 0:

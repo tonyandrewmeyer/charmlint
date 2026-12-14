@@ -26,6 +26,12 @@ charmlint requires Python 3.12 or later. Run it from PyPI with `uvx`, with no in
 uvx charmlint /path/to/charm
 ```
 
+To also lint the Terraform modules a charm ships, install the `terraform` extra:
+
+```text
+uvx --from 'charmlint[terraform]' charmlint /path/to/charm
+```
+
 ## In this documentation
 
 ````{domain}

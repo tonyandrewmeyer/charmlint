@@ -8,10 +8,10 @@ CONTRIBUTING.md describes: the outermost directory holding a
 All rules run, not only the changed ones, so the scorer can see both the
 rule under test and any accidental change to another rule.
 
-Run it with the checkout's own code and PyYAML, isolated from this
-directory::
+Run it with the checkout's own code, PyYAML and python-hcl2 (for the
+Terraform rules), isolated from this directory::
 
-    uv run --no-project --python 3.14 --with pyyaml \\
+    uv run --no-project --python 3.14 --with pyyaml --with python-hcl2 \\
         python -I tools/corpus_run.py --checkout REPO --out findings.jsonl
 
 Output: one JSON object per line - ``charm``, ``name``, ``rule_id``,

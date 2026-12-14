@@ -58,6 +58,15 @@ def is_charm_dir(directory: pathlib.Path) -> bool:
     return metadata_file(directory) is not None
 
 
+def is_noise_dir(name: str) -> bool:
+    """Return whether a directory called *name* holds nothing of the charm author's own.
+
+    Virtualenvs, build output, caches and test data: the directories a walk
+    over a charm tree for its own files should not descend into.
+    """
+    return name.startswith(".") or name in _SKIP_DIRS or name.endswith(".egg-info")
+
+
 def discover_charms(root: pathlib.Path) -> list[pathlib.Path]:
     """Return the charm directories at or below *root*, outermost first.
 
@@ -79,11 +88,7 @@ def discover_charms(root: pathlib.Path) -> list[pathlib.Path]:
         except OSError:
             return
         for child in children:
-            if child.is_symlink() or not child.is_dir():
-                continue
-            if child.name.startswith(".") or child.name in _SKIP_DIRS:
-                continue
-            if child.name.endswith(".egg-info"):
+            if child.is_symlink() or not child.is_dir() or is_noise_dir(child.name):
                 continue
             walk(child, depth + 1)
 

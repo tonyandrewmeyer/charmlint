@@ -15,6 +15,8 @@ make test
 
 Tests that need the network (the reference-URL checks) are deselected by default; run them with `make test-network`.
 
+The `dev` group installs the `terraform` extra, so the tests cover the Terraform parsing. charmlint has to work without the extra too: a test that needs it is marked to skip when python-hcl2 isn't installed, and `tests/test_terraform.py` checks a run without it.
+
 Lint, format, and type-check:
 
 ```bash
@@ -105,7 +107,7 @@ A charm is the outermost directory holding a `charmcraft.yaml`, ignoring build a
 
 Each line of the output is one finding: `charm`, `name`, `rule_id`, `severity`, `path`, `line` and `message`. Filter it to the rule you're measuring (`jq 'select(.rule_id == "MY-001")'`) and check each finding against the charm's source. A `FATAL` finding is a file charmlint couldn't read: count those separately, as they're neither true nor false positives, and they're usually not caused by your change.
 
-`make corpus` runs on the newest Python release, because `ast` parses with the grammar of the interpreter running it. A charm that uses newer syntax (3.14's unparenthesised `except A, B:`, say) is a `FATAL` on an older Python. Those are still real for anyone running charmlint on the oldest supported Python, but they aren't what the measurement is for.
+`make corpus` installs python-hcl2 alongside the checkout, so the Terraform rules run too. It runs on the newest Python release, because `ast` parses with the grammar of the interpreter running it. A charm that uses newer syntax (3.14's unparenthesised `except A, B:`, say) is a `FATAL` on an older Python. Those are still real for anyone running charmlint on the oldest supported Python, but they aren't what the measurement is for.
 
 Report two things in the PR description:
 
