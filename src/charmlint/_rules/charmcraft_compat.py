@@ -1,13 +1,16 @@
 """Charmcraft-compatible rules — checks that mirror ``charmcraft analyse``."""
 
 import ast
+import copy
+import dataclasses
+import functools
 import os
 import pathlib
 import re
 import subprocess  # ruff: ignore[S404]
 from collections.abc import Iterator
 
-from .. import _ast, _yaml
+from .. import _ast, _schema, _yaml
 from .. import _models as models
 from ._base import Rule
 
@@ -308,56 +311,103 @@ class Entrypoint(Rule):
 
 
 class UnknownTopLevelField(Rule):
-    """Flag unrecognised top-level keys in charmcraft.yaml or metadata.yaml.
+    """Flag fields that Charmcraft doesn't accept, at any level of the project.
 
-    Catches typos like ``sumary`` instead of ``summary`` that would otherwise
-    go silently unnoticed. Only top-level keys are checked; user-defined
-    sub-keys inside ``config.options``, ``actions``, ``requires``, etc. are
-    left alone because their names are charm-specific.
+    Charmcraft validates ``charmcraft.yaml`` strictly: a key it doesn't know,
+    such as ``sumary`` instead of ``summary``, makes ``charmcraft pack`` fail.
+    That holds at the top level and inside every block Charmcraft models
+    itself: ``links``, ``charm-libs`` entries, ``analysis``, ``charmhub``,
+    ``platforms`` entries, and the entries of a legacy ``bases`` block. The
+    keys Charmcraft accepts come from its JSON schema, vendored in charmlint
+    from the latest Charmcraft release, plus the few that its models accept
+    without listing them in the schema (``version``, for one). These are
+    errors.
+
+    This replaces a hand-kept list of top-level keys. That list also
+    accepted legacy keys such as ``series``, ``min-juju-version`` and a
+    top-level ``contact`` in ``charmcraft.yaml``; Charmcraft refuses them
+    there, so now this rule does too.
+
+    The project checked is the one Charmcraft checks: ``charmcraft.yaml``
+    with ``name``, ``summary`` and ``description`` merged in from
+    ``metadata.yaml``, and with ``config.yaml`` and ``actions.yaml`` merged
+    in as ``config`` and ``actions``. Only a ``type: charm`` project is
+    checked. A project that uses ``extensions`` is passed over for now:
+    Charmcraft expands the extensions before it validates, and this rule
+    doesn't guess at the expansion.
+
+    What's inside ``config``, ``actions``, the relation blocks,
+    ``containers``, ``resources``, ``storage``, ``devices`` and ``parts``
+    is not checked here: Charmcraft doesn't model those keys either (other
+    rules, such as CHARMCRAFT-005, CHARMCRAFT-014 and CHARMCRAFT-016, look
+    inside some of them). Every other way the project fails Charmcraft's
+    schema is CHARMCRAFT-015's to report.
+
+    ``metadata.yaml`` is checked against a list of the keys Juju reads from
+    it. Charmcraft copies that file into the charm as it stands, and Juju
+    ignores a key it doesn't know, so a typo there goes unnoticed rather
+    than failing the pack: that is a warning.
     """
 
     category = "CHARMCRAFT"
     number = 4
     name = "unknown-top-level-field"
-    description = "Unrecognised top-level field in charm metadata (possible typo)"
-    default_severity = models.Severity.WARNING
+    description = (
+        "Field in charmcraft.yaml that Charmcraft doesn't accept, or unknown in metadata.yaml"
+    )
+    default_severity = models.Severity.ERROR
     reference_url = (
         "https://canonical.com/juju/docs/charmcraft/stable/reference/files/charmcraft-yaml-file/"
     )
 
     def check(self, context: models.CharmContext) -> list[models.Diagnostic]:
-        diagnostics: list[models.Diagnostic] = []
+        diagnostics = [
+            self._unknown_project_field(violation)
+            for violation in _project_violations(context.charmcraft_project)
+            if violation.keyword == "additionalProperties"
+        ]
+        charmcraft_fields = _charmcraft_fields()
         for key, field in context.metadata.items():
-            # A charm may split its metadata across both files, in which case
-            # each key is judged against the set for the file it came from.
-            source = field.source
-            known = (
-                _KNOWN_METADATA_FIELDS if source == "metadata.yaml" else _KNOWN_CHARMCRAFT_FIELDS
-            )
-            if key in known:
+            if field.source != "metadata.yaml" or key in _KNOWN_METADATA_FIELDS:
                 continue
-            # A key that is valid in the *other* file is a misplaced field
-            # rather than a typo, and saying so is more useful than a
-            # "did you mean" hint that has nothing close to suggest.
-            other = (
-                _KNOWN_CHARMCRAFT_FIELDS if source == "metadata.yaml" else _KNOWN_METADATA_FIELDS
-            )
-            if key in other:
-                other_source = "charmcraft.yaml" if source == "metadata.yaml" else "metadata.yaml"
-                message = f"Field '{key}' is valid in {other_source} but not {source}"
+            # A key that belongs in charmcraft.yaml is misplaced rather than a
+            # typo, and saying so is more useful than a "did you mean".
+            if key in charmcraft_fields:
+                message = f"Field '{key}' is valid in charmcraft.yaml but not metadata.yaml"
                 fix_hint = None
             else:
-                message = f"Unrecognised top-level field '{key}' in {source} — possible typo"
-                fix_hint = _suggest_closest(key, known)
+                message = (
+                    f"Unrecognised top-level field '{key}' in metadata.yaml, which Juju "
+                    "ignores: possible typo"
+                )
+                fix_hint = _suggest_closest(key, _KNOWN_METADATA_FIELDS)
             diagnostics.append(
                 self.diagnostic(
                     message,
-                    path=source,
+                    severity=models.Severity.WARNING,
+                    path=field.source,
                     line=field.line,
                     fix_hint=fix_hint,
                 )
             )
         return diagnostics
+
+    def _unknown_project_field(self, violation: _schema.Violation) -> models.Diagnostic:
+        key = violation.key
+        parent = _schema.format_path(violation.path[:-1])
+        where = f"'{parent}' in {violation.node.source}" if parent else violation.node.source
+        hint = _REPLACED_FIELDS.get(key) if not parent else None
+        if not parent and key in _METADATA_ONLY_FIELDS:
+            message = f"Field '{key}' is valid in metadata.yaml but not charmcraft.yaml"
+        else:
+            message = f"Unrecognised field '{key}' in {where}"
+            hint = hint or _suggest_closest(key, frozenset(violation.known))
+        return self.diagnostic(
+            message + ", so charmcraft pack will fail",
+            path=violation.node.source,
+            line=violation.node.line,
+            fix_hint=hint,
+        )
 
 
 class UnknownResourceField(Rule):
@@ -527,6 +577,161 @@ class UnknownStorageField(Rule):
                     )
                 )
         return diagnostics
+
+
+class InvalidCharmcraftYaml(Rule):
+    """Flag a ``charmcraft.yaml`` that Charmcraft will refuse to pack.
+
+    Validates the project against Charmcraft's own JSON schema, vendored in
+    charmlint from the latest Charmcraft release, and reports every
+    violation other than an unknown key (CHARMCRAFT-004 reports those): a
+    value of the wrong type, a value outside its allowed set (``base``,
+    ``charm-user``), a required field that's missing, a string that's too
+    long or doesn't match its pattern, a link that isn't a URL, an empty
+    ``parts``, and so on. Each violation is its own finding, at the line of
+    the value it's about.
+
+    The project validated is the one Charmcraft validates: ``charmcraft.yaml``
+    with ``name``, ``summary`` and ``description`` merged in from
+    ``metadata.yaml``, and with ``config.yaml`` and ``actions.yaml`` merged in
+    as ``config`` and ``actions``. Charmcraft's refusals while merging are
+    reported too: one of those fields in both ``charmcraft.yaml`` and
+    ``metadata.yaml``, or a ``config`` or ``actions`` section next to a
+    ``config.yaml`` or ``actions.yaml``. A project with ``platforms`` is
+    checked as a ``platforms`` charm, and any other as a legacy ``bases``
+    charm, as Charmcraft's schema chooses.
+
+    Types are checked the way Charmcraft's pydantic models check them, which
+    is more forgiving than JSON Schema: a number is accepted where a string
+    is expected, and ``yes`` where ``true`` is.
+
+    Charmcraft's models check some things their JSON schema doesn't say,
+    and this rule checks those too: the charm name's format, a hidden
+    ``version`` field's format, strings the models won't take as numbers
+    (a ``bases`` entry's ``channel``, say), ``charm-libs`` entries beyond
+    the unanchored patterns in the schema, that ``links`` are ``http`` or
+    ``https`` URLs, that a development ``base`` has a ``build-base``, that
+    the ``charm`` and ``reactive`` plugins only build on the bases
+    Charmcraft allows them, and that a legacy ``bases`` block only names
+    the bases it still accepts (CHARMCRAFT-007 also reports a 24.04 or
+    later base there, as a reason to migrate). It also accepts the short
+    form of a ``bases`` entry (``name`` and ``channel`` without
+    ``build-on`` and ``run-on``), which the schema leaves out. A URL is
+    checked for a scheme and a host, which is close to, but not exactly,
+    what Charmcraft's URL parser accepts.
+
+    Not checked: each part's own fields, which craft-parts validates;
+    whether the ``platforms`` describe a build Charmcraft can plan;
+    duplicate keys, which Charmcraft's YAML loader refuses and charmlint's
+    keeps the last of; and a ``type`` other than ``charm``. A project that
+    uses ``extensions`` is passed over for now, because Charmcraft expands
+    the extensions before validating and this rule doesn't guess at the
+    expansion.
+    """
+
+    category = "CHARMCRAFT"
+    number = 15
+    name = "charmcraft-yaml-invalid"
+    description = "charmcraft.yaml doesn't match Charmcraft's schema, so it won't pack"
+    default_severity = models.Severity.ERROR
+    reference_url = (
+        "https://canonical.com/juju/docs/charmcraft/stable/reference/files/charmcraft-yaml-file/"
+    )
+
+    def check(self, context: models.CharmContext) -> list[models.Diagnostic]:
+        project = context.charmcraft_project
+        if project is None:
+            return []
+        diagnostics = [
+            self.diagnostic(problem.message, path=problem.node.source, line=problem.node.line)
+            for problem in project.problems
+        ]
+        for violation in _project_violations(project):
+            if violation.keyword == "additionalProperties":
+                continue
+            diagnostics.append(
+                self.diagnostic(
+                    _describe_violation(violation, project),
+                    path=violation.node.source,
+                    line=violation.node.line,
+                )
+            )
+        return diagnostics
+
+
+class InvalidConfigOrActions(Rule):
+    """Flag ``config`` and ``actions`` that Charmcraft's own models would refuse.
+
+    Charmcraft has strict models of the ``config`` and ``actions`` sections,
+    ``JujuConfig`` and ``JujuActions``, but doesn't use them: it packs
+    whatever those sections hold, and Juju is left to object. This rule
+    checks the two sections against JSON schemas generated from those
+    models, vendored in charmlint from the latest Charmcraft release. Because
+    Charmcraft itself doesn't enforce them, a finding is a warning rather
+    than an error.
+
+    For ``config`` that means a mapping with only ``options``, each option a
+    mapping with only ``type``, ``description`` and ``default``, a ``type``
+    of ``string``, ``int``, ``float``, ``boolean`` or ``secret``, and a
+    ``default`` that suits it (a secret's default must look like a secret
+    ID). For ``actions``, it means each action is a mapping, and its name
+    starts with a letter or underscore, holds only letters, digits, ``-``
+    and ``_``, and isn't a Python keyword. ``JujuActions`` checks the names
+    with a validator rather than in its schema, so the vendored schema adds
+    that check as ``propertyNames``.
+
+    Types are checked the way pydantic checks them, so an integer default
+    for a ``float`` option is fine. A few findings are left to the rules
+    that already make them: options that aren't under ``options``
+    (CONFIG-008), an option with no ``type`` (CONFIG-001), and a default of
+    the wrong type (CONFIG-007, which is stricter).
+
+    The sections checked are the ones Charmcraft packs: from
+    ``charmcraft.yaml``, or from ``config.yaml`` and ``actions.yaml``. Only a
+    ``type: charm`` project is checked, and one that uses ``extensions`` is
+    passed over for now, because the extensions add config options and
+    actions of their own.
+    """
+
+    category = "CHARMCRAFT"
+    number = 16
+    name = "invalid-config-or-actions"
+    description = "config or actions don't match Charmcraft's JujuConfig or JujuActions models"
+    default_severity = models.Severity.WARNING
+    reference_url = "https://canonical.com/juju/docs/charmcraft/stable/reference/files/charmcraft-yaml-file/#charmcraft-yaml-key-config"
+
+    def check(self, context: models.CharmContext) -> list[models.Diagnostic]:
+        project = context.charmcraft_project
+        if project is None:
+            return []
+        violations: list[_schema.Violation] = []
+        config = project.data.get("config")
+        # Options that aren't under `options` are CONFIG-008's finding, and
+        # every one of them would otherwise be reported as an unknown key.
+        if config.value is not None and not (
+            isinstance(config.value, dict) and "options" not in config and config.value
+        ):
+            violations.extend(
+                dataclasses.replace(violation, path=("config", *violation.path))
+                for violation in _config_validator().validate(config)
+            )
+        actions = project.data.get("actions")
+        if actions.value is not None:
+            wrapped = models.Yaml(
+                value={"actions": actions.value},
+                source=actions.source,
+                children={"actions": actions},
+            )
+            violations.extend(_actions_validator().validate(wrapped))
+        return [
+            self.diagnostic(
+                _describe_section_violation(violation),
+                path=violation.node.source,
+                line=violation.node.line,
+            )
+            for violation in violations
+            if not _reported_by_config_rules(violation)
+        ]
 
 
 class OpsMainCall(Rule):
@@ -1128,6 +1333,312 @@ def _entrypoint(context: models.CharmContext) -> str:
     return pathlib.PurePosixPath(configured).as_posix()
 
 
+def _project_violations(project: models.CharmcraftProject | None) -> list[_schema.Violation]:
+    """Validate *project* against Charmcraft's schema, as Charmcraft's union chooses.
+
+    Charmcraft's schema is a ``oneOf`` of a ``platforms`` charm and a legacy
+    ``bases`` charm, and its generator picks the branch by whether
+    ``platforms`` is there. Validating against the one branch it picks means
+    a violation isn't reported twice, once as the branch that was meant and
+    once as the branch that wasn't.
+    """
+    if project is None:
+        return []
+    data = project.data
+    if "platforms" in data:
+        violations = _project_validator().validate(data, "#/$defs/PlatformCharm")
+        violations.extend(_platform_charm_violations(data))
+    else:
+        violations = _project_validator().validate(data, "#/$defs/BasesCharm")
+        violations.extend(_bases_charm_violations(data))
+    violations.extend(_charm_lib_violations(data))
+    return [_hidden_field_as_unknown(violation) for violation in violations]
+
+
+def _hidden_field_as_unknown(violation: _schema.Violation) -> _schema.Violation:
+    """Report a value in a field the models only allow empty as an unknown field.
+
+    ``contact`` and the like are fields of craft-application's project that
+    Charmcraft only lets be ``null``, so to anyone writing ``charmcraft.yaml``
+    they are fields it doesn't accept.
+    """
+    if violation.keyword == "type" and len(violation.path) == 1 and violation.path[0] in _HIDDEN:
+        return dataclasses.replace(
+            violation,
+            keyword="additionalProperties",
+            key=violation.path[0],
+            known=tuple(sorted(_charmcraft_fields() - _HIDDEN)),
+        )
+    return violation
+
+
+@functools.cache
+def _project_validator() -> _schema.Validator:
+    return _schema.Validator(_project_schema(), lax=True)
+
+
+def _project_schema() -> dict:
+    """Charmcraft's vendored schema, with what its models check but don't publish.
+
+    Each addition is something the pydantic models enforce in a validator,
+    or accept while leaving out of the schema. The weekly differential check
+    (``tools/charmcraft_differential.py``) compares the result with
+    Charmcraft's real models, so an addition that stops being true shows up
+    there.
+    """
+    schema = copy.deepcopy(_schema.vendored("charmcraft.json"))
+    definitions = schema["$defs"]
+    strict = {_schema.STRICT: True}
+    for branch in ("PlatformCharm", "BasesCharm"):
+        properties = definitions[branch]["properties"]
+        # craft-application's ProjectName is a strict string with a pattern
+        # that Charmcraft's schema leaves out.
+        properties["name"] = {**properties["name"], **strict, "pattern": _PROJECT_NAME_PATTERN}
+        # Fields the models accept but hide from the schema: a free-form
+        # version, and fields craft-application defines that Charmcraft only
+        # allows to be empty.
+        properties["version"] = {"type": "string", "maxLength": 32, "pattern": _VERSION_PATTERN}
+        for hidden in _HIDDEN:
+            properties[hidden] = {"type": "null"}
+    # A legacy bases entry may be the short form, a single base, which the
+    # model expands to `build-on` and `run-on` before validating it.
+    definitions["BasesCharm"]["properties"]["bases"]["items"] = {
+        "anyOf": [{"$ref": "#/$defs/BasesConfiguration"}, {"$ref": "#/$defs/Base"}]
+    }
+    # Strings that the models take strictly, without turning a number into
+    # a string first.
+    base = definitions["Base"]["properties"]
+    base["name"].update(strict)
+    base["channel"].update(strict)
+    base["architectures"]["items"].update(strict)
+    for field in ("attributes", "linters"):
+        definitions["Ignore"]["properties"][field]["items"].update(strict)
+    contact = definitions["Links"]["properties"]["contact"]["anyOf"]
+    contact[0].update(strict)
+    contact[1]["items"].update(strict)
+    definitions["CharmLib"]["properties"]["version"].update(strict)
+    # The links and the Charmhub URLs are HttpUrl or AnyHttpUrl, which only
+    # accept http and https.
+    for definition in ("Links", "Charmhub"):
+        _require_http_urls(definitions[definition])
+    return schema
+
+
+def _require_http_urls(schema: object) -> None:
+    """Turn every ``format: uri`` inside *schema* into charmlint's ``http-url``."""
+    if isinstance(schema, dict):
+        if schema.get("format") == "uri":
+            schema["format"] = "http-url"
+        for value in schema.values():
+            _require_http_urls(value)
+    elif isinstance(schema, list):
+        for value in schema:
+            _require_http_urls(value)
+
+
+def _platform_charm_violations(data: models.Yaml) -> Iterator[_schema.Violation]:
+    """What ``PlatformCharm``'s validators refuse that its schema doesn't say.
+
+    A ``base`` that is a development release needs a ``build-base``, and the
+    ``charm`` and ``reactive`` plugins only build on some bases. A
+    multi-base charm (no ``base``) names its build bases in its platforms,
+    as ``ubuntu@24.04:amd64``, either as the platform's name or in its
+    ``build-on``.
+    """
+    constants = _schema.vendored("charmcraft-constants.json")
+    base = data.get("base")
+    build_base = data.get("build-base")
+    if (
+        isinstance(base.value, str)
+        and base.value in constants["devel-bases"]
+        and not build_base.value
+    ):
+        yield _schema.Violation(
+            "validator",
+            f"is a development base, so it needs a 'build-base' (such as '{base.value}')",
+            ("base",),
+            base,
+        )
+    plugins = {
+        part.get("plugin").value or name
+        for name, part in data.get("parts").items()
+        if isinstance(part.value, dict)
+    }
+    legacy_plugins = sorted(p for p in plugins if p in {"charm", "reactive"})
+    if not legacy_plugins:
+        return
+    for build_on, node, path in _build_bases(data):
+        for plugin in legacy_plugins:
+            if build_on not in constants[f"{plugin}-plugin-bases"]:
+                yield _schema.Violation(
+                    "validator",
+                    f"builds on '{build_on}', which the '{plugin}' plugin doesn't build on",
+                    path,
+                    node,
+                )
+                return
+
+
+def _build_bases(data: models.Yaml) -> Iterator[tuple[str, models.Yaml, tuple[str, ...]]]:
+    """Yield each base a ``platforms`` charm builds on, with where it's set."""
+    build_base = data.get("build-base")
+    base = data.get("base")
+    if isinstance(build_base.value, str):
+        yield build_base.value, build_base, ("build-base",)
+        return
+    if isinstance(base.value, str):
+        yield base.value, base, ("base",)
+        return
+    for name, platform in data.get("platforms").items():
+        if platform.value is None:
+            names = [name]
+        else:
+            build_on = platform.get("build-on")
+            names = build_on.value if isinstance(build_on.value, list) else [build_on.value]
+        for entry in names:
+            if isinstance(entry, str) and ":" in entry:
+                yield entry.partition(":")[0], platform, ("platforms", name)
+
+
+def _bases_charm_violations(data: models.Yaml) -> Iterator[_schema.Violation]:
+    """Entries of a legacy ``bases`` block that name a base it doesn't accept.
+
+    ``BasesCharm`` only accepts the bases supported before 2024, and refuses
+    an entry naming any other, with the first such base in the entry.
+    """
+    legacy = _schema.vendored("charmcraft-constants.json")["legacy-bases"]
+    for index, entry in enumerate(data.get("bases").elements or ()):
+        if not isinstance(entry.value, dict):
+            continue
+        if "name" in entry:
+            named = [entry]
+        else:
+            named = [
+                base
+                for key in ("build-on", "run-on")
+                for base in entry.get(key).elements or ()
+                if isinstance(base.value, dict)
+            ]
+        for base in named:
+            name, channel = base.get("name").value, base.get("channel").value
+            if name is None or channel is None:
+                continue
+            if f"{name}@{channel}" not in legacy:
+                yield _schema.Violation(
+                    "validator",
+                    f"names {name} {channel}, which 'bases' doesn't accept: "
+                    "use 'base' and 'platforms' instead",
+                    ("bases", index),
+                    base,
+                )
+                break
+
+
+def _charm_lib_violations(data: models.Yaml) -> Iterator[_schema.Violation]:
+    """What ``CharmLib``'s validators refuse in ``charm-libs`` that its schema doesn't.
+
+    The schema's patterns aren't anchored, so ``Foo.bar`` and ``foo.bar.baz``
+    match them. The model's validators want exactly a charm name and a
+    module name, and an integer API version with an optional integer patch
+    version.
+    """
+    for index, entry in enumerate(data.get("charm-libs").elements or ()):
+        lib = entry.get("lib")
+        if isinstance(lib.value, str | int | float) and not isinstance(lib.value, bool):
+            charm_name, _, lib_name = str(lib.value).partition(".")
+            if not (
+                charm_name
+                and lib_name
+                and re.fullmatch("[a-z0-9_-]+", charm_name)
+                and re.fullmatch("[a-z0-9_]+", lib_name)
+            ):
+                yield _schema.Violation(
+                    "validator",
+                    "should be '<charm name>.<library name>', in lower case, such as "
+                    "'grafana-agent.cos_agent'",
+                    ("charm-libs", index, "lib"),
+                    lib,
+                )
+        version = entry.get("version")
+        if isinstance(version.value, str):
+            api, separator, patch = version.value.partition(".")
+            if not api.strip().lstrip("+-").isdigit() or (
+                separator and not patch.strip().lstrip("+-").isdigit()
+            ):
+                yield _schema.Violation(
+                    "validator",
+                    "should be an API version, such as '1', or an API and patch version, "
+                    "such as '1.2'",
+                    ("charm-libs", index, "version"),
+                    version,
+                )
+
+
+@functools.cache
+def _charmcraft_fields() -> frozenset[str]:
+    """The top-level keys Charmcraft accepts in ``charmcraft.yaml``, of either kind of charm."""
+    definitions = _project_schema()["$defs"]
+    return frozenset(definitions["PlatformCharm"]["properties"]) | frozenset(
+        definitions["BasesCharm"]["properties"]
+    )
+
+
+def _describe_violation(violation: _schema.Violation, project: models.CharmcraftProject) -> str:
+    """A finding's message: where the problem is, then what it is."""
+    if not violation.path:
+        return f"{project.data.source} {violation.message}"
+    return f"'{violation.location}' {violation.message}"
+
+
+@functools.cache
+def _config_validator() -> _schema.Validator:
+    return _schema.Validator(_schema.vendored("juju-config.json"), lax=True)
+
+
+@functools.cache
+def _actions_validator() -> _schema.Validator:
+    return _schema.Validator(_schema.vendored("juju-actions.json"), lax=True)
+
+
+def _describe_section_violation(violation: _schema.Violation) -> str:
+    if violation.keyword == "additionalProperties":
+        parent = _schema.format_path(violation.path[:-1])
+        return f"Unrecognised field '{violation.key}' in '{parent}'"
+    return f"'{violation.location}' {violation.message}"
+
+
+def _reported_by_config_rules(violation: _schema.Violation) -> bool:
+    """Whether a CONFIG rule already reports *violation*.
+
+    An option with no ``type`` is CONFIG-001's finding, and a default of the
+    wrong type is CONFIG-007's.
+    """
+    if violation.path[:2] != ("config", "options") or len(violation.path) < 3:
+        return False
+    if len(violation.path) == 3:
+        return violation.keyword == "required" and violation.message == "is missing 'type'"
+    return violation.path[3:] == ("default",) and violation.keyword == "type"
+
+
+# Fields of craft-application's project that Charmcraft's models only allow
+# to be null, and leave out of the schema.
+_HIDDEN = frozenset({"license", "contact", "issues", "source-code"})
+
+# craft-application's ProjectName and VersionStr patterns.
+_PROJECT_NAME_PATTERN = r"^([a-z0-9][a-z0-9-]?)*[a-z]+([a-z0-9-]?[a-z0-9])*$"
+_VERSION_PATTERN = r"^[a-zA-Z0-9](?:[a-zA-Z0-9:.+~-]*[a-zA-Z0-9+~])?$"
+
+# Top-level keys that Charmcraft refuses in charmcraft.yaml, with what to use
+# instead.
+_REPLACED_FIELDS: dict[str, str] = {
+    "series": "Remove it; 'base' or 'platforms' sets where the charm runs",
+    "min-juju-version": "Use an 'assumes' entry of 'juju >= <version>' instead",
+    "contact": "Use 'links.contact' instead",
+    "display-name": "Use 'title' instead",
+    "maintainers": "Use 'links.contact' instead",
+}
+
+
 _FRAMEWORK_EXTENSIONS: frozenset[str] = frozenset({
     "flask-framework",
     "django-framework",
@@ -1200,81 +1711,6 @@ def _assumes_k8s(assumes: object) -> bool:
     return False
 
 
-# Top-level keys valid in charmcraft.yaml (modern and legacy forms). A
-# separate set is kept for metadata.yaml below, because the two files accept
-# different top-level keys.
-# Kept deliberately broad — a false positive on a genuine field is far
-# worse than missing a truly unknown one.
-# The modern keys mirror charmcraft's published schema/charmcraft.json, plus
-# legacy keys the schema has dropped. Hand-maintained for now; see #174 for
-# validating against that schema directly instead.
-_KNOWN_CHARMCRAFT_FIELDS: frozenset[str] = frozenset({
-    # Identity / metadata.
-    "name",
-    "type",
-    "title",
-    "summary",
-    "description",
-    # Build / platform.
-    "base",
-    "build-base",
-    "bases",
-    "platforms",
-    "parts",
-    "extensions",
-    "adopt-info",
-    "package-repositories",
-    # Relations.
-    "requires",
-    "provides",
-    "peers",
-    "extra-bindings",
-    # Config / actions.
-    "config",
-    "actions",
-    # Workload.
-    "containers",
-    "resources",
-    "storage",
-    "devices",
-    # Charm libraries and dependencies.
-    "charm-libs",
-    # Workload run-as user (Kubernetes charms).
-    "charm-user",
-    # Links block (Charmhub) — nested form, e.g. links.documentation.
-    "links",
-    # Legacy top-level contact (now links.contact).
-    "contact",
-    # Subordinate / assumes.
-    "subordinate",
-    "assumes",
-    "terms",
-    # Legacy (deprecated but still accepted).
-    "series",
-    "min-juju-version",
-    "charmhub",
-    # Analysis / linting config inside the file.
-    "analysis",
-})
-
-# Keys that configure how the charm is *built*. These are meaningful only in
-# charmcraft.yaml, so they stay unknown in metadata.yaml.
-_BUILD_ONLY_FIELDS: frozenset[str] = frozenset({
-    "parts",
-    "base",
-    "build-base",
-    # metadata.yaml has never accepted either of these; charmcraft
-    # ignores a `bases:` block it finds there, so it is text that does
-    # nothing rather than a build configuration.
-    "bases",
-    "platforms",
-    "extensions",
-    "adopt-info",
-    "package-repositories",
-    "analysis",
-    "charmhub",
-})
-
 # Keys valid in metadata.yaml but not charmcraft.yaml. metadata.yaml uses flat
 # top-level link fields instead of a nested links block, and
 # display-name/maintainers instead of title/links.contact.
@@ -1298,13 +1734,36 @@ _METADATA_ONLY_FIELDS: frozenset[str] = frozenset({
     "version",
 })
 
-# Top-level keys valid in metadata.yaml (the separate legacy metadata file).
-# Everything that describes the charm itself is valid in either file — a charm
-# that splits its metadata may put those keys on either side — so only the
-# build-only keys above are charmcraft.yaml-exclusive.
-_KNOWN_METADATA_FIELDS: frozenset[str] = _METADATA_ONLY_FIELDS | (
-    _KNOWN_CHARMCRAFT_FIELDS - _BUILD_ONLY_FIELDS
-)
+# Top-level keys valid in metadata.yaml. Charmcraft copies the file into the
+# charm as it stands, and Juju reads it, so this is the keys Juju's metadata
+# knows. Kept deliberately broad: a false positive on a genuine field is far
+# worse than missing a truly unknown one.
+_KNOWN_METADATA_FIELDS: frozenset[str] = _METADATA_ONLY_FIELDS | frozenset({
+    "name",
+    "type",
+    "title",
+    "summary",
+    "description",
+    "requires",
+    "provides",
+    "peers",
+    "extra-bindings",
+    "config",
+    "actions",
+    "containers",
+    "resources",
+    "storage",
+    "devices",
+    "charm-libs",
+    "charm-user",
+    "links",
+    "contact",
+    "subordinate",
+    "assumes",
+    "terms",
+    "series",
+    "min-juju-version",
+})
 
 # Keys recognised inside a ``resources.<name>`` block.
 _KNOWN_RESOURCE_FIELDS: frozenset[str] = frozenset({

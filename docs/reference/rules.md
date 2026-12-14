@@ -35,7 +35,7 @@ config file overrides it per rule.
 | [CHARMCRAFT-001](#charmcraft-001-deprecated-series) | `deprecated-series` | Warning | Deprecated `series` attribute in metadata |
 | [CHARMCRAFT-002](#charmcraft-002-naming-conventions) | `naming-conventions` | Warning | Config option names use underscores instead of hyphens |
 | [CHARMCRAFT-003](#charmcraft-003-dispatch-entrypoint-issues) | `dispatch-entrypoint-issues` | Error | Charm entrypoint missing or not executable |
-| [CHARMCRAFT-004](#charmcraft-004-unknown-top-level-field) | `unknown-top-level-field` | Warning | Unrecognised top-level field in charm metadata (possible typo) |
+| [CHARMCRAFT-004](#charmcraft-004-unknown-top-level-field) | `unknown-top-level-field` | Error | Field in charmcraft.yaml that Charmcraft doesn't accept, or unknown in metadata.yaml |
 | [CHARMCRAFT-005](#charmcraft-005-unknown-resource-field) | `unknown-resource-field` | Warning | Unrecognised field inside a resource definition (possible typo) |
 | [CHARMCRAFT-006](#charmcraft-006-no-ops-main-call) | `no-ops-main-call` | Warning | Charm entrypoint does not call ops.main() |
 | [CHARMCRAFT-007](#charmcraft-007-legacy-bases) | `legacy-bases` | Info | Legacy `bases` block instead of `base` and `platforms` |
@@ -46,6 +46,8 @@ config file overrides it per rule.
 | [CHARMCRAFT-012](#charmcraft-012-invalid-storage) | `invalid-storage` | Error | Storage definition that Juju will not accept |
 | [CHARMCRAFT-013](#charmcraft-013-redeclared-extension-relation) | `redeclared-extension-relation` | Error | 12-factor charm re-declares a relation its extension already provides |
 | [CHARMCRAFT-014](#charmcraft-014-unknown-storage-field) | `unknown-storage-field` | Warning | Unrecognised field inside a storage definition (possible typo) |
+| [CHARMCRAFT-015](#charmcraft-015-charmcraft-yaml-invalid) | `charmcraft-yaml-invalid` | Error | charmcraft.yaml doesn't match Charmcraft's schema, so it won't pack |
+| [CHARMCRAFT-016](#charmcraft-016-invalid-config-or-actions) | `invalid-config-or-actions` | Warning | config or actions don't match Charmcraft's JujuConfig or JujuActions models |
 | [CONFIG-001](#config-001-config-missing-type) | `config-missing-type` | Warning | Config option is missing a type |
 | [CONFIG-002](#config-002-config-missing-default) | `config-missing-default` | Info | Config option is missing a default value |
 | [CONFIG-003](#config-003-config-missing-description) | `config-missing-description` | Warning | Config option is missing a description |
@@ -241,14 +243,44 @@ Reference: <https://canonical.com/juju/docs/charmcraft/stable/reference/files/di
 
 ### CHARMCRAFT-004 unknown-top-level-field
 
-**Warning** — Unrecognised top-level field in charm metadata (possible typo)
+**Error** — Field in charmcraft.yaml that Charmcraft doesn't accept, or unknown in metadata.yaml
 
-Flag unrecognised top-level keys in charmcraft.yaml or metadata.yaml.
+Flag fields that Charmcraft doesn't accept, at any level of the project.
 
-Catches typos like `sumary` instead of `summary` that would otherwise
-go silently unnoticed. Only top-level keys are checked; user-defined
-sub-keys inside `config.options`, `actions`, `requires`, etc. are
-left alone because their names are charm-specific.
+Charmcraft validates `charmcraft.yaml` strictly: a key it doesn't know,
+such as `sumary` instead of `summary`, makes `charmcraft pack` fail.
+That holds at the top level and inside every block Charmcraft models
+itself: `links`, `charm-libs` entries, `analysis`, `charmhub`,
+`platforms` entries, and the entries of a legacy `bases` block. The
+keys Charmcraft accepts come from its JSON schema, vendored in charmlint
+from the latest Charmcraft release, plus the few that its models accept
+without listing them in the schema (`version`, for one). These are
+errors.
+
+This replaces a hand-kept list of top-level keys. That list also
+accepted legacy keys such as `series`, `min-juju-version` and a
+top-level `contact` in `charmcraft.yaml`; Charmcraft refuses them
+there, so now this rule does too.
+
+The project checked is the one Charmcraft checks: `charmcraft.yaml`
+with `name`, `summary` and `description` merged in from
+`metadata.yaml`, and with `config.yaml` and `actions.yaml` merged
+in as `config` and `actions`. Only a `type: charm` project is
+checked. A project that uses `extensions` is passed over for now:
+Charmcraft expands the extensions before it validates, and this rule
+doesn't guess at the expansion.
+
+What's inside `config`, `actions`, the relation blocks,
+`containers`, `resources`, `storage`, `devices` and `parts`
+is not checked here: Charmcraft doesn't model those keys either (other
+rules, such as CHARMCRAFT-005, CHARMCRAFT-014 and CHARMCRAFT-016, look
+inside some of them). Every other way the project fails Charmcraft's
+schema is CHARMCRAFT-015's to report.
+
+`metadata.yaml` is checked against a list of the keys Juju reads from
+it. Charmcraft copies that file into the charm as it stands, and Juju
+ignores a key it doesn't know, so a typo there goes unnoticed rather
+than failing the pack: that is a warning.
 
 Reference: <https://canonical.com/juju/docs/charmcraft/stable/reference/files/charmcraft-yaml-file/>
 
@@ -436,6 +468,98 @@ Juju silently ignores a key it doesn't know, so `directory:` instead
 of `location:` deploys, but mounts somewhere else.
 
 Reference: <https://canonical.com/juju/docs/charmcraft/stable/reference/files/charmcraft-yaml-file/#charmcraft-yaml-key-storage>
+
+### CHARMCRAFT-015 charmcraft-yaml-invalid
+
+**Error** — charmcraft.yaml doesn't match Charmcraft's schema, so it won't pack
+
+Flag a `charmcraft.yaml` that Charmcraft will refuse to pack.
+
+Validates the project against Charmcraft's own JSON schema, vendored in
+charmlint from the latest Charmcraft release, and reports every
+violation other than an unknown key (CHARMCRAFT-004 reports those): a
+value of the wrong type, a value outside its allowed set (`base`,
+`charm-user`), a required field that's missing, a string that's too
+long or doesn't match its pattern, a link that isn't a URL, an empty
+`parts`, and so on. Each violation is its own finding, at the line of
+the value it's about.
+
+The project validated is the one Charmcraft validates: `charmcraft.yaml`
+with `name`, `summary` and `description` merged in from
+`metadata.yaml`, and with `config.yaml` and `actions.yaml` merged in
+as `config` and `actions`. Charmcraft's refusals while merging are
+reported too: one of those fields in both `charmcraft.yaml` and
+`metadata.yaml`, or a `config` or `actions` section next to a
+`config.yaml` or `actions.yaml`. A project with `platforms` is
+checked as a `platforms` charm, and any other as a legacy `bases`
+charm, as Charmcraft's schema chooses.
+
+Types are checked the way Charmcraft's pydantic models check them, which
+is more forgiving than JSON Schema: a number is accepted where a string
+is expected, and `yes` where `true` is.
+
+Charmcraft's models check some things their JSON schema doesn't say,
+and this rule checks those too: the charm name's format, a hidden
+`version` field's format, strings the models won't take as numbers
+(a `bases` entry's `channel`, say), `charm-libs` entries beyond
+the unanchored patterns in the schema, that `links` are `http` or
+`https` URLs, that a development `base` has a `build-base`, that
+the `charm` and `reactive` plugins only build on the bases
+Charmcraft allows them, and that a legacy `bases` block only names
+the bases it still accepts (CHARMCRAFT-007 also reports a 24.04 or
+later base there, as a reason to migrate). It also accepts the short
+form of a `bases` entry (`name` and `channel` without
+`build-on` and `run-on`), which the schema leaves out. A URL is
+checked for a scheme and a host, which is close to, but not exactly,
+what Charmcraft's URL parser accepts.
+
+Not checked: each part's own fields, which craft-parts validates;
+whether the `platforms` describe a build Charmcraft can plan;
+duplicate keys, which Charmcraft's YAML loader refuses and charmlint's
+keeps the last of; and a `type` other than `charm`. A project that
+uses `extensions` is passed over for now, because Charmcraft expands
+the extensions before validating and this rule doesn't guess at the
+expansion.
+
+Reference: <https://canonical.com/juju/docs/charmcraft/stable/reference/files/charmcraft-yaml-file/>
+
+### CHARMCRAFT-016 invalid-config-or-actions
+
+**Warning** — config or actions don't match Charmcraft's JujuConfig or JujuActions models
+
+Flag `config` and `actions` that Charmcraft's own models would refuse.
+
+Charmcraft has strict models of the `config` and `actions` sections,
+`JujuConfig` and `JujuActions`, but doesn't use them: it packs
+whatever those sections hold, and Juju is left to object. This rule
+checks the two sections against JSON schemas generated from those
+models, vendored in charmlint from the latest Charmcraft release. Because
+Charmcraft itself doesn't enforce them, a finding is a warning rather
+than an error.
+
+For `config` that means a mapping with only `options`, each option a
+mapping with only `type`, `description` and `default`, a `type`
+of `string`, `int`, `float`, `boolean` or `secret`, and a
+`default` that suits it (a secret's default must look like a secret
+ID). For `actions`, it means each action is a mapping, and its name
+starts with a letter or underscore, holds only letters, digits, `-`
+and `_`, and isn't a Python keyword. `JujuActions` checks the names
+with a validator rather than in its schema, so the vendored schema adds
+that check as `propertyNames`.
+
+Types are checked the way pydantic checks them, so an integer default
+for a `float` option is fine. A few findings are left to the rules
+that already make them: options that aren't under `options`
+(CONFIG-008), an option with no `type` (CONFIG-001), and a default of
+the wrong type (CONFIG-007, which is stricter).
+
+The sections checked are the ones Charmcraft packs: from
+`charmcraft.yaml`, or from `config.yaml` and `actions.yaml`. Only a
+`type: charm` project is checked, and one that uses `extensions` is
+passed over for now, because the extensions add config options and
+actions of their own.
+
+Reference: <https://canonical.com/juju/docs/charmcraft/stable/reference/files/charmcraft-yaml-file/#charmcraft-yaml-key-config>
 
 ## CONFIG
 

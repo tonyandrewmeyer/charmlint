@@ -17,3 +17,5 @@ snapcraftctl
 subprocess
 systemd
 vendored
+pydantic
+validator

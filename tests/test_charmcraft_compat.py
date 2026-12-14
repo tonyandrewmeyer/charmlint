@@ -425,296 +425,525 @@ class TestEntrypoint:
             assert "CHARMCRAFT-003" not in {d.rule_id for d in list(report)}, exec_line
 
 
+def _project(**fields: object) -> dict[str, object]:
+    """A charmcraft.yaml that Charmcraft accepts, with *fields* added or replaced.
+
+    A field given as ``None`` is removed rather than written as ``null``.
+    """
+    data: dict[str, object] = {
+        "name": "test",
+        "type": "charm",
+        "summary": "A test charm",
+        "description": "Longer description.",
+        "base": "ubuntu@24.04",
+        "platforms": {"amd64": None},
+        "parts": {"charm": {"plugin": "uv", "source": "."}},
+    }
+    for key, value in fields.items():
+        key = key.replace("_", "-")
+        if value is None:
+            data.pop(key, None)
+        else:
+            data[key] = value
+    return data
+
+
+def _findings(charm: pathlib.Path, rule_id: str) -> list[Diagnostic]:
+    return [d for d in lint(charm) if d.rule_id == rule_id]
+
+
 class TestUnknownTopLevelField:
-    """Tests for CHARMCRAFT-004 — unrecognised top-level keys."""
+    """Tests for CHARMCRAFT-004: fields Charmcraft doesn't accept."""
 
     def test_known_fields_clean(self, tmp_charm: pathlib.Path):
         write_charmcraft_yaml(
             tmp_charm,
-            {
-                "name": "test",
-                "type": "charm",
-                "summary": "A test charm",
-                "description": "Longer description.",
-                "base": "ubuntu@24.04",
-                "platforms": {"amd64": None},
-                "parts": {"charm": {"plugin": "uv"}},
-                "requires": {"db": {"interface": "postgresql"}},
-                "provides": {"metrics": {"interface": "prometheus_scrape"}},
-                "peers": {"cluster": {"interface": "cluster"}},
-                "config": {"options": {"port": {"type": "int"}}},
-                "actions": {"backup": {"description": "Run backup"}},
-                "containers": {"app": {"resource": "app-image"}},
-                "resources": {"app-image": {"type": "oci-image"}},
-                "storage": {"data": {"type": "filesystem"}},
-                "assumes": ["juju >= 3.1"],
-                "subordinate": False,
-                "charm-libs": [],
-                "links": {"documentation": "https://example.com"},
-                "extra-bindings": {"admin": {}},
-            },
+            _project(
+                title="Test",
+                requires={"db": {"interface": "postgresql"}},
+                provides={"metrics": {"interface": "prometheus_scrape"}},
+                peers={"cluster": {"interface": "cluster"}},
+                config={"options": {"port": {"type": "int"}}},
+                actions={"backup": {"description": "Run backup"}},
+                containers={"app": {"resource": "app-image"}},
+                resources={"app-image": {"type": "oci-image"}},
+                storage={"data": {"type": "filesystem"}},
+                assumes=["juju >= 3.1"],
+                subordinate=False,
+                charm_libs=[{"lib": "foo.bar", "version": "1"}],
+                links={"documentation": "https://example.com", "contact": ["me"]},
+                extra_bindings={"admin": {}},
+                charm_user="non-root",
+                adopt_info="charm",
+                package_repositories=[{"type": "apt", "ppa": "example/ppa"}],
+                charmhub={"api-url": "https://api.charmhub.io"},
+                analysis={"ignore": {"linters": ["entrypoint"]}},
+                version="1.0",
+            ),
         )
-        report = lint(tmp_charm)
-        assert "CHARMCRAFT-004" not in {d.rule_id for d in list(report)}
+        assert _findings(tmp_charm, "CHARMCRAFT-004") == []
 
-    def test_typo_detected(self, tmp_charm: pathlib.Path):
-        write_charmcraft_yaml(tmp_charm, {"name": "test", "sumary": "oops"})
-        report = lint(tmp_charm)
-        diags = [d for d in list(report) if d.rule_id == "CHARMCRAFT-004"]
+    def test_typo_is_an_error_with_a_hint(self, tmp_charm: pathlib.Path):
+        write_charmcraft_yaml(tmp_charm, _project(sumary="oops"))
+        diags = _findings(tmp_charm, "CHARMCRAFT-004")
         assert len(diags) == 1
-        assert diags[0].severity == Severity.WARNING
-        assert "sumary" in diags[0].message
-
-    def test_typo_fix_hint(self, tmp_charm: pathlib.Path):
-        write_charmcraft_yaml(tmp_charm, {"name": "test", "sumary": "oops"})
-        report = lint(tmp_charm)
-        diags = [d for d in list(report) if d.rule_id == "CHARMCRAFT-004"]
-        assert diags[0].fix_hint is not None
-        assert "summary" in diags[0].fix_hint
-
-    def test_equally_close_candidates_are_all_suggested(self, tmp_charm: pathlib.Path):
-        """'maintainere' is one edit from both 'maintainer' and 'maintainers'."""
-        (tmp_charm / "metadata.yaml").write_text("name: test\nmaintainere: someone\n")
-        report = lint(tmp_charm)
-        diags = [d for d in list(report) if d.rule_id == "CHARMCRAFT-004"]
-        assert len(diags) == 1
-        assert diags[0].fix_hint == "Did you mean 'maintainer' or 'maintainers'?"
+        assert diags[0].severity == Severity.ERROR
+        assert diags[0].message == (
+            "Unrecognised field 'sumary' in charmcraft.yaml, so charmcraft pack will fail"
+        )
+        assert diags[0].fix_hint == "Did you mean 'summary'?"
+        assert diags[0].path == "charmcraft.yaml"
 
     def test_multiple_unknown(self, tmp_charm: pathlib.Path):
-        write_charmcraft_yaml(
-            tmp_charm,
-            {
-                "name": "test",
-                "sumary": "oops",
-                "descrption": "also oops",
-            },
-        )
-        report = lint(tmp_charm)
-        diags = [d for d in list(report) if d.rule_id == "CHARMCRAFT-004"]
-        assert len(diags) == 2
-        messages = " ".join(d.message for d in diags)
-        assert "sumary" in messages
-        assert "descrption" in messages
+        write_charmcraft_yaml(tmp_charm, _project(sumary="oops", descrption="also oops"))
+        messages = " ".join(d.message for d in _findings(tmp_charm, "CHARMCRAFT-004"))
+        assert "'sumary'" in messages
+        assert "'descrption'" in messages
 
     def test_completely_unknown_no_hint(self, tmp_charm: pathlib.Path):
-        write_charmcraft_yaml(tmp_charm, {"name": "test", "zzz-nonsense": "value"})
-        report = lint(tmp_charm)
-        diags = [d for d in list(report) if d.rule_id == "CHARMCRAFT-004"]
+        write_charmcraft_yaml(tmp_charm, _project(zzz_nonsense="value"))
+        diags = _findings(tmp_charm, "CHARMCRAFT-004")
         assert len(diags) == 1
         assert diags[0].fix_hint is None
 
     def test_non_string_key_flagged_without_a_hint(self, tmp_charm: pathlib.Path):
         """An unquoted `on:` key parses to a bool under YAML 1.1, and must not crash."""
-        (tmp_charm / "charmcraft.yaml").write_text("name: test\non: true\n")
-        report = lint(tmp_charm)
-        diags = [d for d in list(report) if d.rule_id == "CHARMCRAFT-004"]
+        write_charmcraft_yaml(tmp_charm, _project())
+        with (tmp_charm / "charmcraft.yaml").open("a") as f:
+            f.write("on: true\n")
+        diags = _findings(tmp_charm, "CHARMCRAFT-004")
         assert len(diags) == 1
         assert diags[0].fix_hint is None
 
-    def test_legacy_fields_accepted(self, tmp_charm: pathlib.Path):
-        """Legacy fields like 'series' and 'min-juju-version' are not unknown fields."""
+    @pytest.mark.parametrize(
+        ("key", "value", "hint"),
+        [
+            ("series", ["focal"], "Remove it; 'base' or 'platforms' sets where the charm runs"),
+            ("min-juju-version", "2.9", "Use an 'assumes' entry of 'juju >= <version>' instead"),
+            ("contact", "me@example.com", "Use 'links.contact' instead"),
+            ("license", "MIT", None),
+        ],
+    )
+    def test_legacy_fields_charmcraft_refuses_are_flagged(
+        self, tmp_charm: pathlib.Path, key: str, value: object, hint: str | None
+    ):
+        """The hand-kept list accepted these; Charmcraft refuses them, so now this rule does."""
+        write_charmcraft_yaml(tmp_charm, {**_project(), key: value})
+        diags = _findings(tmp_charm, "CHARMCRAFT-004")
+        assert len(diags) == 1
+        assert f"'{key}'" in diags[0].message
+        assert diags[0].fix_hint == hint
+
+    def test_hidden_fields_charmcraft_accepts_are_not_flagged(self, tmp_charm: pathlib.Path):
+        """The models accept these though the schema leaves them out."""
+        write_charmcraft_yaml(
+            tmp_charm, {**_project(version="2.0"), "license": None, "source-code": None}
+        )
+        assert _findings(tmp_charm, "CHARMCRAFT-004") == []
+
+    @pytest.mark.parametrize(
+        ("fields", "where", "key"),
+        [
+            ({"links": {"sauce": "https://x"}}, "'links' in charmcraft.yaml", "sauce"),
+            (
+                {"charm-libs": [{"lib": "foo.bar", "version": "1", "rev": 2}]},
+                "'charm-libs[0]' in charmcraft.yaml",
+                "rev",
+            ),
+            ({"analysis": {"ignored": {}}}, "'analysis' in charmcraft.yaml", "ignored"),
+            (
+                {"analysis": {"ignore": {"linter": []}}},
+                "'analysis.ignore' in charmcraft.yaml",
+                "linter",
+            ),
+            (
+                {"platforms": {"mine": {"build-on": "amd64", "build-for": "amd64", "run-on": 1}}},
+                "'platforms.mine' in charmcraft.yaml",
+                "run-on",
+            ),
+            (
+                {"charmhub": {"api_url": "https://x"}},
+                "'charmhub' in charmcraft.yaml",
+                "api_url",
+            ),
+        ],
+    )
+    def test_nested_unknown_fields(
+        self, tmp_charm: pathlib.Path, fields: dict[str, object], where: str, key: str
+    ):
+        write_charmcraft_yaml(tmp_charm, {**_project(), **fields})
+        diags = _findings(tmp_charm, "CHARMCRAFT-004")
+        assert [d.message for d in diags] == [
+            f"Unrecognised field '{key}' in {where}, so charmcraft pack will fail"
+        ]
+        # Not reported again as a schema violation.
+        assert _findings(tmp_charm, "CHARMCRAFT-015") == []
+
+    def test_unknown_field_in_a_legacy_bases_entry(self, tmp_charm: pathlib.Path):
         write_charmcraft_yaml(
             tmp_charm,
-            {
-                "name": "test",
-                "series": ["focal"],
-                "min-juju-version": "2.9",
-            },
+            _project(
+                base=None,
+                platforms=None,
+                bases=[
+                    {
+                        "build-on": [{"name": "ubuntu", "channel": "22.04", "chanel": "x"}],
+                        "run-on": [{"name": "ubuntu", "channel": "22.04"}],
+                    }
+                ],
+            ),
         )
-        report = lint(tmp_charm)
-        # CHARMCRAFT-001 fires for deprecated series, but CHARMCRAFT-004 must not.
-        assert "CHARMCRAFT-004" not in {d.rule_id for d in list(report)}
-
-    def test_path_is_charmcraft_yaml(self, tmp_charm: pathlib.Path):
-        write_charmcraft_yaml(tmp_charm, {"name": "test", "sumary": "oops"})
-        report = lint(tmp_charm)
-        diags = [d for d in list(report) if d.rule_id == "CHARMCRAFT-004"]
-        assert diags[0].path == "charmcraft.yaml"
-
-    def test_path_is_metadata_yaml_for_legacy_charms(self, tmp_charm: pathlib.Path):
-        (tmp_charm / "metadata.yaml").write_text("name: test\nsumary: oops\n")
-        report = lint(tmp_charm)
-        diags = [d for d in list(report) if d.rule_id == "CHARMCRAFT-004"]
+        diags = _findings(tmp_charm, "CHARMCRAFT-004")
         assert len(diags) == 1
-        assert diags[0].path == "metadata.yaml"
+        assert "'chanel' in 'bases[0].build-on[0]'" in diags[0].message
+        assert diags[0].fix_hint == "Did you mean 'channel'?"
 
-    def test_metadata_yaml_specific_fields_not_flagged(self, tmp_charm: pathlib.Path):
-        """Fields valid in metadata.yaml but not charmcraft.yaml must not be flagged."""
+    def test_user_defined_names_are_not_checked(self, tmp_charm: pathlib.Path):
+        """Charmcraft doesn't model what's inside these, so neither does this rule."""
+        write_charmcraft_yaml(
+            tmp_charm,
+            _project(
+                requires={"db": {"interfase": "x"}},
+                parts={"charm": {"plugin": "uv", "sauce": "."}},
+                containers={"app": {"resorce": "x"}},
+            ),
+        )
+        assert _findings(tmp_charm, "CHARMCRAFT-004") == []
+
+    def test_line_and_noqa(self, tmp_charm: pathlib.Path):
+        write_charmcraft_yaml(tmp_charm, _project())
+        with (tmp_charm / "charmcraft.yaml").open("a") as f:
+            f.write("# a comment\nsumary: oops\nvendor-thing: yes  # noqa: CHARMCRAFT-004\n")
+        diags = _findings(tmp_charm, "CHARMCRAFT-004")
+        assert len(diags) == 1
+        lines = (tmp_charm / "charmcraft.yaml").read_text().splitlines()
+        assert diags[0].line is not None
+        assert lines[diags[0].line - 1] == "sumary: oops"
+
+    def test_projects_charmcraft_does_not_validate_this_way_are_skipped(
+        self, tmp_charm: pathlib.Path
+    ):
+        """No `type: charm`, or `extensions` to expand first: nothing to report."""
+        write_charmcraft_yaml(tmp_charm, {"name": "test", "sumary": "oops"})
+        assert _findings(tmp_charm, "CHARMCRAFT-004") == []
+        write_charmcraft_yaml(tmp_charm, _project(extensions=["flask-framework"], sumary="x"))
+        assert _findings(tmp_charm, "CHARMCRAFT-004") == []
+
+    def test_metadata_yaml_fields_flagged_in_charmcraft_yaml(self, tmp_charm: pathlib.Path):
+        write_charmcraft_yaml(tmp_charm, _project(display_name="My Charm"))
+        diags = _findings(tmp_charm, "CHARMCRAFT-004")
+        assert len(diags) == 1
+        assert diags[0].message == (
+            "Field 'display-name' is valid in metadata.yaml but not charmcraft.yaml, "
+            "so charmcraft pack will fail"
+        )
+        assert diags[0].fix_hint == "Use 'title' instead"
+
+    def test_split_metadata_keys_are_not_flagged(self, tmp_charm: pathlib.Path):
+        """Charmcraft only takes name, summary and description from metadata.yaml."""
+        write_charmcraft_yaml(tmp_charm, _project(summary=None, description=None))
+        (tmp_charm / "metadata.yaml").write_text(
+            "summary: s\ndescription: d\ndisplay-name: My Charm\ntags:\n  - misc\n"
+            "maintainer: Charmers <c@example.com>\nrequires:\n  db:\n    interface: pg\n"
+        )
+        assert _findings(tmp_charm, "CHARMCRAFT-004") == []
+
+    def test_metadata_yaml_typo_is_a_warning(self, tmp_charm: pathlib.Path):
+        (tmp_charm / "metadata.yaml").write_text("name: test\nsumary: oops\n")
+        diags = _findings(tmp_charm, "CHARMCRAFT-004")
+        assert len(diags) == 1
+        assert diags[0].severity == Severity.WARNING
+        assert diags[0].path == "metadata.yaml"
+        assert diags[0].line == 2
+        assert diags[0].fix_hint == "Did you mean 'summary'?"
+
+    def test_equally_close_candidates_are_all_suggested(self, tmp_charm: pathlib.Path):
+        """'maintainere' is one edit from both 'maintainer' and 'maintainers'."""
+        (tmp_charm / "metadata.yaml").write_text("name: test\nmaintainere: someone\n")
+        diags = _findings(tmp_charm, "CHARMCRAFT-004")
+        assert len(diags) == 1
+        assert diags[0].fix_hint == "Did you mean 'maintainer' or 'maintainers'?"
+
+    def test_real_world_metadata_yaml_fields_not_flagged(self, tmp_charm: pathlib.Path):
         (tmp_charm / "metadata.yaml").write_text(
             "name: test\n"
             "display-name: My Charm\n"
-            "maintainers:\n  - foo@example.com\n"
-            "docs: https://example.com/docs\n"
-            "issues: https://example.com/issues\n"
-            "source: https://example.com/source\n"
-            "website: https://example.com\n"
-        )
-        report = lint(tmp_charm)
-        assert "CHARMCRAFT-004" not in {d.rule_id for d in list(report)}
-
-    def test_noqa_on_the_key_line_suppresses(self, tmp_charm: pathlib.Path):
-        (tmp_charm / "charmcraft.yaml").write_text(
-            "name: test\nvendor-thing: yes  # noqa: CHARMCRAFT-004\n"
-        )
-        report = lint(tmp_charm)
-        assert "CHARMCRAFT-004" not in {d.rule_id for d in list(report)}
-
-    def test_noqa_on_a_different_line_does_not_suppress(self, tmp_charm: pathlib.Path):
-        (tmp_charm / "charmcraft.yaml").write_text(
-            "name: test  # noqa: CHARMCRAFT-004\nvendor-thing: yes\n"
-        )
-        report = lint(tmp_charm)
-        diags = [d for d in list(report) if d.rule_id == "CHARMCRAFT-004"]
-        assert len(diags) == 1
-        assert diags[0].line == 2
-
-    def test_diagnostic_records_its_line(self, tmp_charm: pathlib.Path):
-        (tmp_charm / "charmcraft.yaml").write_text("name: test\n\n# a comment\nsumary: oops\n")
-        report = lint(tmp_charm)
-        diags = [d for d in list(report) if d.rule_id == "CHARMCRAFT-004"]
-        assert diags[0].line == 4
-
-    def test_noqa_in_metadata_yaml_of_a_split_charm(self, tmp_charm: pathlib.Path):
-        """The line has to come from the file that declared the key."""
-        write_charmcraft_yaml(tmp_charm, {"name": "test"})
-        (tmp_charm / "metadata.yaml").write_text(
-            "summary: s\nvendor-thing: yes  # noqa: CHARMCRAFT-004\n"
-        )
-        report = lint(tmp_charm)
-        assert "CHARMCRAFT-004" not in {d.rule_id for d in list(report)}
-
-    def test_real_world_metadata_yaml_fields_not_flagged(self, tmp_charm: pathlib.Path):
-        """Keys that are rare in the spec but common in published charms.
-
-        Each of these appears in real charms and is valid; flagging them as
-        typos would make the rule useless on any legacy charm.
-        """
-        (tmp_charm / "metadata.yaml").write_text(
-            "name: test\n"
             "maintainer: Charmers <charmers@example.com>\n"
+            "docs: https://example.com/docs\n"
             "tags:\n  - misc\n"
             "categories:\n  - misc\n"
             "deployment:\n  type: stateful\n  service: cluster\n"
+            "series:\n  - focal\nmin-juju-version: '2.9'\n"
         )
-        report = lint(tmp_charm)
-        assert "CHARMCRAFT-004" not in {d.rule_id for d in list(report)}
+        assert _findings(tmp_charm, "CHARMCRAFT-004") == []
 
-    def test_charm_user_not_flagged(self, tmp_charm: pathlib.Path):
-        write_charmcraft_yaml(tmp_charm, {"name": "test", "charm-user": "non-root"})
-        report = lint(tmp_charm)
-        assert "CHARMCRAFT-004" not in {d.rule_id for d in list(report)}
-
-    def test_schema_only_charmcraft_fields_not_flagged(self, tmp_charm: pathlib.Path):
-        """Keys in charmcraft's published schema that are rare in the wild.
-
-        Absent from the corpus these tables were checked against, so they are
-        pinned here to stop them regressing back into false positives.
-        """
-        write_charmcraft_yaml(
-            tmp_charm,
-            {
-                "name": "test",
-                "adopt-info": "my-part",
-                "package-repositories": [{"type": "apt", "ppa": "example/ppa"}],
-                "charmhub": {"api-url": "https://api.charmhub.io"},
-            },
-        )
-        report = lint(tmp_charm)
-        assert "CHARMCRAFT-004" not in {d.rule_id for d in list(report)}
-
-    def test_split_metadata_keys_judged_against_their_own_file(self, tmp_charm: pathlib.Path):
-        """A charm may split metadata across both files.
-
-        The linter merges them, so each key has to be judged against the set
-        for the file it actually came from — otherwise every split-metadata
-        charm is flagged for its metadata.yaml-only keys.
-        """
-        write_charmcraft_yaml(tmp_charm, {"name": "test", "parts": {"charm": {"plugin": "uv"}}})
-        (tmp_charm / "metadata.yaml").write_text(
-            "display-name: My Charm\ntags:\n  - misc\nmaintainer: Charmers <c@example.com>\n"
-        )
-        report = lint(tmp_charm)
-        assert "CHARMCRAFT-004" not in {d.rule_id for d in list(report)}
-
-    def test_split_metadata_typo_anchors_to_the_right_file(self, tmp_charm: pathlib.Path):
-        write_charmcraft_yaml(tmp_charm, {"name": "test"})
-        (tmp_charm / "metadata.yaml").write_text("sumary: oops\n")
-        report = lint(tmp_charm)
-        diags = [d for d in list(report) if d.rule_id == "CHARMCRAFT-004"]
-        assert len(diags) == 1
-        assert diags[0].path == "metadata.yaml"
-        assert "metadata.yaml" in diags[0].message
-
-    def test_charmcraft_only_fields_flagged_in_metadata_yaml(self, tmp_charm: pathlib.Path):
-        """charmcraft.yaml-only fields (parts, charm-libs, links) are flagged in metadata.yaml."""
-        (tmp_charm / "metadata.yaml").write_text("name: test\nparts:\n  charm:\n    plugin: uv\n")
-        report = lint(tmp_charm)
-        diags = [d for d in list(report) if d.rule_id == "CHARMCRAFT-004"]
-        assert len(diags) == 1
-        assert "parts" in diags[0].message
-
-    def test_metadata_yaml_fields_flagged_in_charmcraft_yaml(self, tmp_charm: pathlib.Path):
-        """metadata.yaml-only fields (display-name, maintainers) are flagged in charmcraft.yaml."""
-        write_charmcraft_yaml(tmp_charm, {"name": "test", "display-name": "My Charm"})
-        report = lint(tmp_charm)
-        diags = [d for d in list(report) if d.rule_id == "CHARMCRAFT-004"]
-        assert len(diags) == 1
-        assert diags[0].message == (
-            "Field 'display-name' is valid in metadata.yaml but not charmcraft.yaml"
-        )
-        # A misplaced field is not a typo, so there is nothing to suggest.
-        assert diags[0].fix_hint is None
-        assert diags[0].path == "charmcraft.yaml"
-
-    def test_maintainers_flagged_in_charmcraft_yaml(self, tmp_charm: pathlib.Path):
-        """'maintainers' is valid in metadata.yaml but not charmcraft.yaml (use links.contact)."""
-        write_charmcraft_yaml(
-            tmp_charm,
-            {"name": "test", "maintainers": ["foo@example.com"]},
-        )
-        report = lint(tmp_charm)
-        diags = [d for d in list(report) if d.rule_id == "CHARMCRAFT-004"]
-        assert len(diags) == 1
-        assert diags[0].message == (
-            "Field 'maintainers' is valid in metadata.yaml but not charmcraft.yaml"
-        )
-        assert diags[0].fix_hint is None
-        assert diags[0].path == "charmcraft.yaml"
-
-    def test_bases_in_metadata_yaml_flagged(self, tmp_charm: pathlib.Path):
-        """'bases' is a charmcraft.yaml key; charmcraft ignores it in metadata.yaml."""
-        write_charmcraft_yaml(tmp_charm, {"name": "test"})
-        (tmp_charm / "metadata.yaml").write_text(
-            "summary: s\nbases:\n  - name: ubuntu\n    channel: '22.04'\n"
-        )
-        report = lint(tmp_charm)
-        diags = [d for d in list(report) if d.rule_id == "CHARMCRAFT-004"]
-        assert len(diags) == 1
-        assert diags[0].message == (
-            "Field 'bases' is valid in charmcraft.yaml but not metadata.yaml"
-        )
-        assert diags[0].path == "metadata.yaml"
-        assert diags[0].line == 2
-
-    def test_platforms_in_metadata_yaml_flagged(self, tmp_charm: pathlib.Path):
-        write_charmcraft_yaml(tmp_charm, {"name": "test"})
-        (tmp_charm / "metadata.yaml").write_text("summary: s\nplatforms:\n  amd64:\n")
-        report = lint(tmp_charm)
-        diags = [d for d in list(report) if d.rule_id == "CHARMCRAFT-004"]
+    def test_charmcraft_fields_flagged_in_metadata_yaml(self, tmp_charm: pathlib.Path):
+        (tmp_charm / "metadata.yaml").write_text("name: test\nplatforms:\n  amd64:\n")
+        diags = _findings(tmp_charm, "CHARMCRAFT-004")
         assert len(diags) == 1
         assert diags[0].message == (
             "Field 'platforms' is valid in charmcraft.yaml but not metadata.yaml"
         )
+        assert diags[0].fix_hint is None
 
-    def test_series_and_min_juju_version_stay_valid_in_metadata_yaml(
-        self, tmp_charm: pathlib.Path
-    ):
-        """The keys next to bases/platforms in the tables do belong in metadata.yaml."""
+    def test_noqa_in_metadata_yaml_of_a_split_charm(self, tmp_charm: pathlib.Path):
+        write_charmcraft_yaml(tmp_charm, _project(summary=None))
         (tmp_charm / "metadata.yaml").write_text(
-            "name: test\nseries:\n  - focal\nmin-juju-version: '2.9'\n"
+            "summary: s\nvendor-thing: yes  # noqa: CHARMCRAFT-004\n"
         )
-        report = lint(tmp_charm)
-        assert "CHARMCRAFT-004" not in {d.rule_id for d in list(report)}
+        assert _findings(tmp_charm, "CHARMCRAFT-004") == []
+
+
+class TestInvalidCharmcraftYaml:
+    """Tests for CHARMCRAFT-015: everything else Charmcraft's schema refuses."""
+
+    def test_valid_project_is_clean(self, tmp_charm: pathlib.Path):
+        write_charmcraft_yaml(tmp_charm, _project())
+        assert _findings(tmp_charm, "CHARMCRAFT-015") == []
+
+    @pytest.mark.parametrize(
+        ("fields", "message"),
+        [
+            ({"summary": None}, "charmcraft.yaml is missing 'summary'"),
+            ({"summary": "x" * 201}, "'summary' should be at most 200 characters (it has 201)"),
+            ({"name": "Not_Valid"}, "'name' should match the pattern"),
+            ({"name": 12}, "'name' should be a string"),
+            ({"base": "ubuntu@23.04"}, "'base' should be one of 'ubuntu@18.04'"),
+            (
+                {"charm-user": "admin"},
+                "'charm-user' should be one of 'root', 'sudoer', 'non-root'",
+            ),
+            ({"subordinate": 2}, "'subordinate' should be a boolean or null"),
+            ({"terms": "x"}, "'terms' should be a list or null"),
+            ({"parts": {}}, "'parts' should not be empty"),
+            ({"links": {"source": "github.com/me/x"}}, "'links.source' should be an http://"),
+            ({"links": {"issues": "mailto:a@b.c"}}, "'links.issues' should be an http://"),
+            ({"platforms": {"any": None}}, "'platforms.any' is not an allowed name"),
+            (
+                {"platforms": {"mine": {"build-on": ["amd64"]}}},
+                "'platforms.mine' is missing 'build-for'",
+            ),
+            ({"version": "-1"}, "'version' should match the pattern"),
+            (
+                {"charm-libs": [{"lib": "Foo.bar", "version": "1"}]},
+                "'charm-libs[0].lib' should be '<charm name>.<library name>'",
+            ),
+            (
+                {"charm-libs": [{"lib": "foo.bar", "version": 1}]},
+                "'charm-libs[0].version' should be a string",
+            ),
+            (
+                {"charm-libs": [{"lib": "foo.bar", "version": "1.x"}]},
+                "'charm-libs[0].version' should be an API version",
+            ),
+            ({"base": "ubuntu@25.10"}, "'base' is a development base, so it needs a 'build-base'"),
+            (
+                {"base": "ubuntu@26.04", "parts": {"charm": {"plugin": "charm"}}},
+                "'base' builds on 'ubuntu@26.04', which the 'charm' plugin doesn't build on",
+            ),
+            (
+                {
+                    "base": None,
+                    "platforms": {"ubuntu@26.04:amd64": None},
+                    "parts": {"charm": {}},
+                },
+                "'platforms.ubuntu@26.04:amd64' builds on 'ubuntu@26.04'",
+            ),
+        ],
+    )
+    def test_violations(self, tmp_charm: pathlib.Path, fields: dict[str, object], message: str):
+        write_charmcraft_yaml(
+            tmp_charm, _project(**{k.replace("-", "_"): v for k, v in fields.items()})
+        )
+        diags = _findings(tmp_charm, "CHARMCRAFT-015")
+        assert len(diags) == 1, [d.message for d in diags]
+        assert diags[0].message.startswith(message), diags[0].message
+        assert diags[0].severity == Severity.ERROR
+        assert _findings(tmp_charm, "CHARMCRAFT-004") == []
+
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            {"summary": 12},
+            {"subordinate": "yes"},
+            {"description": 1.5},
+            {"links": {"contact": "me", "source": ["https://a", " https://b "]}},
+            {"platforms": {"amd64": None, "mine": {"build-on": "arm64", "build-for": ["arm64"]}}},
+            {"base": "ubuntu@26.04", "parts": {"charm": {"plugin": "uv"}}},
+            {"base": "ubuntu@25.10", "build-base": "ubuntu@25.10"},
+        ],
+    )
+    def test_what_charmcraft_accepts_is_clean(
+        self, tmp_charm: pathlib.Path, fields: dict[str, object]
+    ):
+        """Pydantic's lax mode accepts these, and so does Charmcraft."""
+        write_charmcraft_yaml(
+            tmp_charm, _project(**{k.replace("-", "_"): v for k, v in fields.items()})
+        )
+        assert [d.message for d in _findings(tmp_charm, "CHARMCRAFT-015")] == []
+
+    def test_line_is_the_values_line(self, tmp_charm: pathlib.Path):
+        write_charmcraft_yaml(tmp_charm, _project(links={"source": "nope"}))
+        diags = _findings(tmp_charm, "CHARMCRAFT-015")
+        lines = (tmp_charm / "charmcraft.yaml").read_text().splitlines()
+        assert diags[0].line is not None
+        assert lines[diags[0].line - 1].strip() == "source: nope"
+
+    def test_legacy_bases_short_and_long_form(self, tmp_charm: pathlib.Path):
+        short = {"name": "ubuntu", "channel": "22.04"}
+        write_charmcraft_yaml(
+            tmp_charm,
+            _project(
+                base=None,
+                platforms=None,
+                parts=None,
+                bases=[short, {"build-on": [short], "run-on": [short]}],
+            ),
+        )
+        assert _findings(tmp_charm, "CHARMCRAFT-015") == []
+
+    @pytest.mark.parametrize(
+        ("entry", "message"),
+        [
+            (
+                {"name": "ubuntu", "channel": "24.04"},
+                "'bases[0]' names ubuntu 24.04, which 'bases' doesn't accept",
+            ),
+            (
+                {"build-on": [{"name": "ubuntu", "channel": "16.04"}], "run-on": []},
+                "'bases[0]' names ubuntu 16.04",
+            ),
+            ({"name": "ubuntu", "channel": 22.04}, "'bases[0].channel' should be a string"),
+        ],
+    )
+    def test_legacy_bases_charmcraft_refuses(
+        self, tmp_charm: pathlib.Path, entry: dict[str, object], message: str
+    ):
+        write_charmcraft_yaml(tmp_charm, _project(base=None, platforms=None, bases=[entry]))
+        messages = [d.message for d in _findings(tmp_charm, "CHARMCRAFT-015")]
+        assert any(m.startswith(message) for m in messages), messages
+
+    def test_errors_come_from_the_chosen_kind_of_charm_only(self, tmp_charm: pathlib.Path):
+        """With `platforms`, it's a platforms charm: no complaints about a missing `bases`."""
+        write_charmcraft_yaml(tmp_charm, _project(summary=None))
+        assert [d.message for d in _findings(tmp_charm, "CHARMCRAFT-015")] == [
+            "charmcraft.yaml is missing 'summary'"
+        ]
+
+    def test_fields_merged_from_metadata_yaml(self, tmp_charm: pathlib.Path):
+        write_charmcraft_yaml(tmp_charm, _project(summary=None, description=None))
+        (tmp_charm / "metadata.yaml").write_text("summary: " + "x" * 201 + "\ndescription: d\n")
+        diags = _findings(tmp_charm, "CHARMCRAFT-015")
+        assert len(diags) == 1
+        assert diags[0].path == "metadata.yaml"
+        assert diags[0].line == 1
+
+    def test_field_in_both_files(self, tmp_charm: pathlib.Path):
+        write_charmcraft_yaml(tmp_charm, _project())
+        (tmp_charm / "metadata.yaml").write_text("summary: s\n")
+        diags = _findings(tmp_charm, "CHARMCRAFT-015")
+        assert [d.message for d in diags] == [
+            "'summary' is in both charmcraft.yaml and metadata.yaml, which Charmcraft refuses"
+        ]
+        assert diags[0].path == "charmcraft.yaml"
+
+    @pytest.mark.parametrize(
+        ("section", "file_name"), [("config", "config.yaml"), ("actions", "actions.yaml")]
+    )
+    def test_section_next_to_its_file(self, tmp_charm: pathlib.Path, section: str, file_name: str):
+        write_charmcraft_yaml(tmp_charm, {**_project(), section: {}})
+        (tmp_charm / file_name).write_text("{}\n")
+        assert [d.message for d in _findings(tmp_charm, "CHARMCRAFT-015")] == [
+            f"'{section}' is in charmcraft.yaml, but there is also a {file_name}, "
+            "which Charmcraft refuses"
+        ]
+
+    def test_extensions_are_skipped(self, tmp_charm: pathlib.Path):
+        write_charmcraft_yaml(tmp_charm, _project(extensions=["flask-framework"], summary=None))
+        assert _findings(tmp_charm, "CHARMCRAFT-015") == []
+
+
+class TestInvalidConfigOrActions:
+    """Tests for CHARMCRAFT-016: config and actions against JujuConfig and JujuActions."""
+
+    def test_valid_sections_are_clean(self, tmp_charm: pathlib.Path):
+        write_charmcraft_yaml(
+            tmp_charm,
+            _project(
+                config={
+                    "options": {
+                        "port": {"type": "int", "default": 80, "description": "The port."},
+                        "ratio": {"type": "float", "default": 1},
+                        "name": {"type": "string", "default": 5},
+                        "on": {"type": "boolean", "default": True},
+                        "creds": {"type": "secret"},
+                    }
+                },
+                actions={"back-up": {"description": "x"}, "_private": {}},
+            ),
+        )
+        assert _findings(tmp_charm, "CHARMCRAFT-016") == []
+
+    @pytest.mark.parametrize(
+        ("fields", "message"),
+        [
+            (
+                {"config": {"options": {"a": {"type": "str"}}}},
+                "'config.options.a.type' should be one of 'boolean', 'float', 'int', 'secret', 'string'",
+            ),
+            (
+                {"config": {"options": {"a": {"type": "string", "defualt": "x"}}}},
+                "Unrecognised field 'defualt' in 'config.options.a'",
+            ),
+            (
+                {"config": {"options": {"a": {"type": "secret", "default": "nope"}}}},
+                "'config.options.a.default' should match the pattern",
+            ),
+            (
+                {"config": {"options": {}, "other": 1}},
+                "Unrecognised field 'other' in 'config'",
+            ),
+            ({"actions": {"2fast": {}}}, "'actions.2fast' is not an allowed name"),
+            ({"actions": {"import": {}}}, "'actions.import' is not an allowed name"),
+            ({"actions": {"back up": {}}}, "'actions.back up' is not an allowed name"),
+            ({"actions": {"backup": "run it"}}, "'actions.backup' should be a mapping"),
+        ],
+    )
+    def test_violations(self, tmp_charm: pathlib.Path, fields: dict[str, object], message: str):
+        write_charmcraft_yaml(tmp_charm, _project(**fields))
+        diags = _findings(tmp_charm, "CHARMCRAFT-016")
+        assert len(diags) == 1, [d.message for d in diags]
+        assert diags[0].message.startswith(message), diags[0].message
+        assert diags[0].severity == Severity.WARNING
+
+    def test_findings_other_rules_make_are_left_to_them(self, tmp_charm: pathlib.Path):
+        write_charmcraft_yaml(
+            tmp_charm,
+            _project(
+                config={
+                    "options": {
+                        "untyped": {"default": 1},
+                        "mistyped": {"type": "int", "default": "eighty"},
+                    }
+                }
+            ),
+        )
+        assert _findings(tmp_charm, "CHARMCRAFT-016") == []
+        write_charmcraft_yaml(tmp_charm, _project(config={"port": {"type": "int"}}))
+        assert _findings(tmp_charm, "CHARMCRAFT-016") == []
+
+    def test_sections_from_their_own_files(self, tmp_charm: pathlib.Path):
+        write_charmcraft_yaml(tmp_charm, _project())
+        (tmp_charm / "config.yaml").write_text("options:\n  a:\n    type: str\n")
+        (tmp_charm / "actions.yaml").write_text("ok: {}\nfor: {}\n")
+        diags = _findings(tmp_charm, "CHARMCRAFT-016")
+        assert {(d.path, d.line) for d in diags} == {("config.yaml", 3), ("actions.yaml", 2)}
+
+    def test_extensions_are_skipped(self, tmp_charm: pathlib.Path):
+        write_charmcraft_yaml(
+            tmp_charm, _project(extensions=["flask-framework"], actions={"for": {}})
+        )
+        assert _findings(tmp_charm, "CHARMCRAFT-016") == []
 
 
 class TestUnknownResourceField:
