@@ -77,6 +77,7 @@ config file overrides it per rule.
 | [METADATA-008](#metadata-008-requires-missing-optional) | `requires-missing-optional` | Info | requires endpoint missing explicit `optional` field |
 | [METADATA-009](#metadata-009-provides-missing-optional) | `provides-missing-optional` | Info | provides endpoint missing explicit `optional` field |
 | [METADATA-010](#metadata-010-circular-website-link) | `circular-website-link` | Info | `website` link points to the charm's own Charmhub page |
+| [METADATA-011](#metadata-011-link-not-a-url) | `link-not-a-url` | Error | Documentation, issues, source or website link is not an http(s) URL |
 | [PEBBLE-005](#pebble-005-pebble-env-non-string) | `pebble-env-non-string` | Info | Pebble layer environment value is not a string |
 | [PEBBLE-006](#pebble-006-pebble-check-level-alive) | `pebble-check-level-alive` | Info | Pebble check uses level `alive`, which drives the Kubernetes liveness probe |
 | [PERFORMANCE-001](#performance-001-logging-in-loop) | `logging-in-loop` | Info | Logging inside a loop over relations or units runs juju-log at least once per iteration |
@@ -1043,6 +1044,33 @@ search, so a `website` field pointing back at it renders a link from
 the page to itself. Sub-pages (`/<charm>/docs`, `/<charm>/configure`)
 are left alone: those carry content the top-level page does not, so
 they are a deliberate destination rather than a circular link.
+
+Reference: <https://canonical.com/juju/docs/charmcraft/stable/reference/files/charmcraft-yaml-file/#charmcraft-yaml-key-links>
+
+### METADATA-011 link-not-a-url
+
+**Error** — Documentation, issues, source or website link is not an http(s) URL
+
+Flag a documentation, issues, source or website link that isn't a URL.
+
+METADATA-005, -006 and -007 only check that these links are there,
+so `docs: not a url` satisfies them. charmcraft validates each of
+these fields as an http or https URL, so a value that isn't one
+stops `charmcraft pack` rather than merely rendering a broken
+link on Charmhub. A URL without a scheme, such as
+`github.com/canonical/foo`, is reported too: charmcraft rejects
+it the same way.
+
+The keys are `links.documentation`, `links.issues`,
+`links.source` and `links.website` in charmcraft.yaml, and
+`docs`, `issues`, `source` and `website` at the top level
+in metadata.yaml. As with METADATA-010, each spelling is only
+checked in the file it belongs to. `links.contact` is left alone,
+because charmcraft accepts any text there, such as an email address
+or a sentence saying how to get in touch.
+
+Only the shape of the value is checked. Whether the URL resolves
+needs the network, which charmlint never uses.
 
 Reference: <https://canonical.com/juju/docs/charmcraft/stable/reference/files/charmcraft-yaml-file/#charmcraft-yaml-key-links>
 

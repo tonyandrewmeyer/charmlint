@@ -263,3 +263,105 @@ class TestCircularWebsiteLink:
         write_charmcraft_yaml(tmp_charm, {"links": {"website": "https://charmhub.io/test-charm"}})
         report = lint(tmp_charm)
         assert "METADATA-010" not in {d.rule_id for d in report}
+
+
+class TestLinkNotAUrl:
+    """Tests for METADATA-011 — a link field that isn't an http(s) URL."""
+
+    @pytest.mark.parametrize("field", ["documentation", "issues", "source", "website"])
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "not a url",
+            "github.com/canonical/foo",
+            "ftp://example.com/foo",
+            "https://",
+            "http://[::1/x",
+        ],
+    )
+    def test_fires_on_value_that_is_not_a_url(
+        self, tmp_charm: pathlib.Path, field: str, value: str
+    ):
+        write_charmcraft_yaml(tmp_charm, {"name": "x", "links": {field: value}})
+        report = lint(tmp_charm)
+        hits = [d for d in list(report) if d.rule_id == "METADATA-011"]
+        assert len(hits) == 1, f"METADATA-011 should fire for {field}: {value}"
+        assert hits[0].severity == Severity.ERROR
+        assert hits[0].path == "charmcraft.yaml"
+        assert f"links.{field}" in hits[0].message
+
+    @pytest.mark.parametrize("field", ["documentation", "issues", "source", "website"])
+    @pytest.mark.parametrize(
+        "value", ["https://example.com/foo", "http://example.com", "HTTPS://Example.com/x"]
+    )
+    def test_does_not_fire_on_url(self, tmp_charm: pathlib.Path, field: str, value: str):
+        write_charmcraft_yaml(tmp_charm, {"name": "x", "links": {field: value}})
+        report = lint(tmp_charm)
+        assert "METADATA-011" not in {d.rule_id for d in report}
+
+    def test_non_string_value_fires(self, tmp_charm: pathlib.Path):
+        write_charmcraft_yaml(tmp_charm, {"name": "x", "links": {"documentation": 42}})
+        report = lint(tmp_charm)
+        assert "METADATA-011" in {d.rule_id for d in report}
+
+    def test_empty_value_left_to_missing_rules(self, tmp_charm: pathlib.Path):
+        write_charmcraft_yaml(tmp_charm, {"name": "x", "links": {"documentation": ""}})
+        report = lint(tmp_charm)
+        rule_ids = {d.rule_id for d in report}
+        assert "METADATA-011" not in rule_ids
+        assert "METADATA-005" in rule_ids
+
+    def test_contact_is_not_checked(self, tmp_charm: pathlib.Path):
+        # charmcraft accepts any text for `contact`, such as an email address.
+        write_charmcraft_yaml(
+            tmp_charm, {"name": "x", "links": {"contact": "Jane Doe <jane@example.com>"}}
+        )
+        report = lint(tmp_charm)
+        assert "METADATA-011" not in {d.rule_id for d in report}
+
+    def test_listed_link_anchors_to_its_own_line(self, tmp_charm: pathlib.Path):
+        (tmp_charm / "charmcraft.yaml").write_text(
+            "name: x\n"
+            "links:\n"
+            "  source:\n"
+            "    - https://github.com/canonical/x\n"
+            "    - github.com/canonical/x-rock\n"
+        )
+        report = lint(tmp_charm)
+        hits = [d for d in list(report) if d.rule_id == "METADATA-011"]
+        assert len(hits) == 1
+        assert hits[0].line == 5
+        assert "x-rock" in hits[0].message
+
+    def test_legacy_metadata_yaml(self, tmp_charm: pathlib.Path):
+        (tmp_charm / "metadata.yaml").write_text(
+            "name: x\ndocs: https://example.com/docs\nissues: see the README\n"
+        )
+        report = lint(tmp_charm)
+        hits = [d for d in list(report) if d.rule_id == "METADATA-011"]
+        assert len(hits) == 1
+        assert hits[0].path == "metadata.yaml"
+        assert hits[0].line == 3
+        assert "'issues'" in hits[0].message
+
+    def test_split_metadata(self, tmp_charm: pathlib.Path):
+        write_charmcraft_yaml(tmp_charm, {"type": "charm"})
+        (tmp_charm / "metadata.yaml").write_text("name: x\nsource: not a url\n")
+        report = lint(tmp_charm)
+        hits = [d for d in list(report) if d.rule_id == "METADATA-011"]
+        assert len(hits) == 1
+        assert hits[0].path == "metadata.yaml"
+
+    def test_wrong_spelling_for_file(self, tmp_charm: pathlib.Path):
+        # `docs` at the top level belongs in metadata.yaml; in charmcraft.yaml
+        # it is a misplaced field, which CHARMCRAFT-004 reports.
+        write_charmcraft_yaml(tmp_charm, {"name": "x", "docs": "not a url"})
+        report = lint(tmp_charm)
+        assert "METADATA-011" not in {d.rule_id for d in report}
+
+    def test_bundle_skipped(self, tmp_charm: pathlib.Path):
+        write_charmcraft_yaml(
+            tmp_charm, {"type": "bundle", "links": {"documentation": "not a url"}}
+        )
+        report = lint(tmp_charm)
+        assert "METADATA-011" not in {d.rule_id for d in report}

@@ -27,15 +27,33 @@ def _is_own_charmhub_page(url: str, name: str) -> bool:
     # A scheme-less `charmhub.io/foo` parses as a bare path, so give it one.
     if "://" not in candidate:
         candidate = f"//{candidate}"
-    try:
-        parts = urllib.parse.urlsplit(candidate)
-    except ValueError:
+    parts = _parse_url(candidate)
+    if parts is None:
         return False
     if parts.scheme not in ("", "http", "https"):
         return False
     if parts.hostname is None or parts.hostname.lower().removeprefix("www.") != "charmhub.io":
         return False
     return [segment for segment in parts.path.split("/") if segment] == [name]
+
+
+def _parse_url(value: str) -> urllib.parse.SplitResult | None:
+    """Split *value* into URL parts, or return None if it can't be parsed.
+
+    ``urlsplit`` raises ``ValueError`` for some malformed values, such as
+    an unclosed IPv6 bracket, so every rule that reads a URL goes through
+    here rather than catching that itself.
+    """
+    try:
+        return urllib.parse.urlsplit(value.strip())
+    except ValueError:
+        return None
+
+
+def _is_http_url(value: str) -> bool:
+    """Report whether *value* is an absolute http(s) URL with a host."""
+    parts = _parse_url(value)
+    return parts is not None and parts.scheme in ("http", "https") and bool(parts.hostname)
 
 
 def _is_charmcraft(context: models.CharmContext) -> bool:
@@ -355,3 +373,77 @@ class CircularWebsiteLink(Rule):
                     )
                 )
         return diagnostics
+
+
+class LinkNotAUrl(Rule):
+    """Flag a documentation, issues, source or website link that isn't a URL.
+
+    METADATA-005, -006 and -007 only check that these links are there,
+    so ``docs: not a url`` satisfies them. charmcraft validates each of
+    these fields as an http or https URL, so a value that isn't one
+    stops ``charmcraft pack`` rather than merely rendering a broken
+    link on Charmhub. A URL without a scheme, such as
+    ``github.com/canonical/foo``, is reported too: charmcraft rejects
+    it the same way.
+
+    The keys are ``links.documentation``, ``links.issues``,
+    ``links.source`` and ``links.website`` in charmcraft.yaml, and
+    ``docs``, ``issues``, ``source`` and ``website`` at the top level
+    in metadata.yaml. As with METADATA-010, each spelling is only
+    checked in the file it belongs to. ``links.contact`` is left alone,
+    because charmcraft accepts any text there, such as an email address
+    or a sentence saying how to get in touch.
+
+    Only the shape of the value is checked. Whether the URL resolves
+    needs the network, which charmlint never uses.
+    """
+
+    category = "METADATA"
+    number = 11
+    name = "link-not-a-url"
+    description = "Documentation, issues, source or website link is not an http(s) URL"
+    default_severity = models.Severity.ERROR
+    reference_url = "https://canonical.com/juju/docs/charmcraft/stable/reference/files/charmcraft-yaml-file/#charmcraft-yaml-key-links"
+
+    def check(self, context: models.CharmContext) -> list[models.Diagnostic]:
+        if _is_bundle(context):
+            return []
+        diagnostics: list[models.Diagnostic] = []
+        for top_level_key, key, spelt_in in _URL_FIELDS:
+            field = context.metadata.get(top_level_key)
+            if not field.present or field.source != spelt_in:
+                continue
+            node = _resolve(context.metadata, key)
+            for link in node.elements if node.elements is not None else [node]:
+                url = link.value
+                # An empty value is METADATA-005/006/007's finding, not this one.
+                if url is None or url == "":
+                    continue
+                if isinstance(url, str) and _is_http_url(url):
+                    continue
+                diagnostics.append(
+                    self.diagnostic(
+                        f"'{key}' is not an http(s) URL ({url!r})",
+                        path=link.source,
+                        line=link.line,
+                        fix_hint=(
+                            "Use a full URL, starting with https://, "
+                            "or charmcraft pack will reject it"
+                        ),
+                    )
+                )
+        return diagnostics
+
+
+# (top-level key, dotted key, file the spelling belongs to) for each link
+# field charmcraft validates as an http(s) URL.
+_URL_FIELDS = (
+    ("links", "links.documentation", "charmcraft.yaml"),
+    ("links", "links.issues", "charmcraft.yaml"),
+    ("links", "links.source", "charmcraft.yaml"),
+    ("links", "links.website", "charmcraft.yaml"),
+    ("docs", "docs", "metadata.yaml"),
+    ("issues", "issues", "metadata.yaml"),
+    ("source", "source", "metadata.yaml"),
+    ("website", "website", "metadata.yaml"),
+)
