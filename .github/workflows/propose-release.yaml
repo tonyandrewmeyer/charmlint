@@ -9,11 +9,11 @@ name: Propose a release
 # Worth knowing:
 #
 # - The previous version is taken from the last `v*` tag on main.
-# - The pull request is opened with the workflow's own token, so its checks
-#   don't start. Close and reopen it to run them.
+# - The pull request is opened with the workflow's own token, so GitHub
+#   holds its checks until someone approves the workflows on it.
 #   TODO: open it with a GitHub App token or a PAT so the checks start on
-#   their own, and drop the close-and-reopen step here and in
-#   CONTRIBUTING.md.
+#   their own, and drop the approval step here, in the pull request
+#   template, and in CONTRIBUTING.md.
 
 on:
   workflow_dispatch:
@@ -40,9 +40,9 @@ env:
   # the drafted notes say. They aren't on PyPI, so they can't go in a
   # dependency group.
   CHANGELOG: >-
-    git+https://github.com/canonical/charm-tech-code@badfec21db1c3e2ab95fccaa3a77f411d7ed2057#subdirectory=changelog
+    git+https://github.com/canonical/charm-tech-code@9d0914176385c967e56ec52d8e9df3c159a7664e#subdirectory=changelog
   DRAFT_RELEASE_NOTES: >-
-    git+https://github.com/canonical/charm-tech-code@badfec21db1c3e2ab95fccaa3a77f411d7ed2057#subdirectory=draft-release-notes
+    git+https://github.com/canonical/charm-tech-code@9d0914176385c967e56ec52d8e9df3c159a7664e#subdirectory=draft-release-notes
 
 jobs:
   propose:
@@ -122,7 +122,8 @@ jobs:
             --compare-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$PREVIOUS...v$VERSION" \
             --commits "$RUNNER_TEMP/commits.txt" \
             --output "$RUNNER_TEMP/release-notes.md" \
-            --title-output "$RUNNER_TEMP/release-title.md"
+            --title-output "$RUNNER_TEMP/release-title.md" \
+            --second-output "$RUNNER_TEMP/second-draft.md"
 
       - name: Write the pull request description and the run summary
         env:
@@ -133,6 +134,7 @@ jobs:
         run: |
           import os
           import pathlib
+          import re
           import string
 
           version = os.environ['VERSION']
@@ -141,7 +143,28 @@ jobs:
           repo_url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}"
           title = (temp / 'release-title.md').read_text()
           notes = (temp / 'release-notes.md').read_text()
+          # A second draft from the same prompt, for the reviewer to compare
+          # the notes with, or nothing if there isn't one.
+          second_draft = (temp / 'second-draft.md').read_text()
           changes_entry = (temp / 'changes-entry.md').read_text()
+          # Who the release's closing line will thank: the people the entry
+          # credits by handle, matched as `changelog release-body` matches
+          # them when it reads CHANGES.md back (CHANGES_CREDIT_REGEX). They
+          # are named here without the @, so that nobody is notified about
+          # this pull request rather than the release.
+          credit = re.compile(
+              r'^\* .* by @(?P<handle>[A-Za-z\d][A-Za-z\d-]*(?:\[bot\])?)'
+              r'(?: \(\[#\d+\]\([^)]*\)\))?[ \t]*$',
+              re.MULTILINE,
+          )
+          handles = list(dict.fromkeys(m['handle'] for m in credit.finditer(changes_entry)))
+          if not handles:
+              thanks = 'no thanks line, since the entry credits nobody by handle'
+          else:
+              names = [f'`{handle}`' for handle in handles]
+              if len(names) > 1:
+                  names = [', '.join(names[:-1]) + ' and ' + names[-1]]
+              thanks = f'a line thanking {names[0]} for their contributions'
           if os.environ['VERSION_INPUT']:
               version_note = (
                   f'{version} was given as an explicit version when the workflow was run.'
@@ -165,6 +188,8 @@ jobs:
               version_note=version_note,
               title=title,
               notes=notes,
+              second_draft=second_draft,
+              thanks=thanks,
           )
           (temp / 'pr-body.md').write_text(body)
 
@@ -183,7 +208,8 @@ jobs:
           {version}: {title}
           ### Draft release notes
 
-          {notes}"""
+          {notes}
+          {second_draft}"""
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
               f.write(summary)
 

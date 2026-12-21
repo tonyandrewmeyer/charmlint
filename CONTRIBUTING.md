@@ -170,11 +170,11 @@ Review both halves of it:
 - The diff: the version and the changelog entry. If a commit message needs adjusting in the changelog, edit `CHANGES.md` in this PR: the draft release copies this version's section from there.
 - The release title and notes, which are in the PR description under the "Release title" and "Release notes" headings. Edit them there, and keep the hidden `<!-- release-title:start -->`/`<!-- release-notes:start -->` markers (and their `end` partners): that's where the next workflow reads them from. Write only the summary for the title, since the version is added for you. Everything outside the markers is for reviewers and goes no further.
 
-The PR is opened with the workflow's own token, so GitHub won't start the usual checks on it. Close and reopen the PR to get them to run, then merge it once they pass.
+The PR is opened with the workflow's own token, so GitHub holds the usual checks on it for approval. Approve the workflows, with the button near the bottom of the PR, to get them to run, then merge it once they pass.
 
 ## 2. Create the draft release
 
-Once the PR is merged, run the ["Create the draft release"](https://github.com/canonical/charmlint/actions/workflows/create-draft-release.yaml) workflow with the PR's number. It checks that the PR was merged into `main` and changed the version in `pyproject.toml`, then creates a **draft** release on the merge commit, titled with the version and your summary. The body is the notes from the PR description, then this version's section of `CHANGES.md`, an "All commits" link, and a line thanking any contributors from outside the team. A version with an `a`, `b` or `rc` in it is marked as a pre-release.
+Once the PR is merged, run the ["Create the draft release"](https://github.com/canonical/charmlint/actions/workflows/create-draft-release.yaml) workflow with the PR's number. It checks that the PR was merged into `main` and changed the version in `pyproject.toml`, then creates a **draft** release on the merge commit, titled with the version and your summary. The body is the notes from the PR description, then this version's section of `CHANGES.md`, an "All commits" link, and a line thanking the contributors that the changelog section credits by GitHub handle. A version with an `a`, `b` or `rc` in it is marked as a pre-release.
 
 Nothing is published and the tag doesn't exist yet. Edit the draft if you need to.
 
