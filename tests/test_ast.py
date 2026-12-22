@@ -387,6 +387,70 @@ class TestDictLiterals:
         assert _ast.dict_get(self.dict_node("{**base}"), "a") is None
 
 
+class TestServiceDicts:
+    """Pebble service discovery shared by the layer rules — see #242."""
+
+    def services(self, source: str) -> list[tuple[str | None, set[str]]]:
+        return [
+            (service.name, _ast.dict_keys(service.node))
+            for service in _ast.service_dicts(parse(source))
+        ]
+
+    def test_service_under_services_named(self):
+        source = """
+            layer = {"services": {"web": {"override": "replace", "command": "/bin/web"}}}
+        """
+        assert self.services(source) == [("web", {"override", "command"})]
+
+    def test_service_without_markers_under_services_found(self):
+        assert self.services('layer = {"services": {"web": {"startup": "enabled"}}}') == [
+            ("web", {"startup"})
+        ]
+
+    def test_service_found_once_when_nested_and_marked(self):
+        source = """
+            layer = {
+                "services": {
+                    "web": {"override": "replace", "command": "/bin/web"},
+                    "db": {"override": "replace", "command": "/bin/db"},
+                },
+            }
+        """
+        assert [name for name, _ in self.services(source)] == ["web", "db"]
+
+    def test_service_built_separately_found_without_name(self):
+        source = """
+            service = {"override": "replace", "command": "/bin/web"}
+            layer = {"services": {"web": service}}
+        """
+        assert self.services(source) == [(None, {"override", "command"})]
+
+    def test_exec_check_found(self):
+        source = """
+            layer = {"checks": {"up": {"override": "replace", "exec": {"command": "/bin/up"}}}}
+        """
+        # The check itself carries ``override``; its exec dict carries ``command``.
+        assert self.services(source) == [
+            (None, {"override", "exec"}),
+            (None, {"command"}),
+        ]
+
+    def test_computed_service_name_is_none(self):
+        assert self.services('layer = {"services": {name: {"startup": "enabled"}}}') == [
+            (None, {"startup"})
+        ]
+
+    def test_unrelated_dicts_skipped(self):
+        assert self.services('config = {"log-level": "info", "port": 8080}') == []
+
+    def test_yaml_string_layer_not_found(self):
+        source = """
+            import ops
+            layer = ops.pebble.Layer("services:\\n  web:\\n    command: /bin/web\\n")
+        """
+        assert self.services(source) == []
+
+
 class TestParsingInTheCore:
     """Parsing happens once, in the linter core — see #191."""
 

@@ -12,7 +12,8 @@ to decide what to do about one. :class:`models.Module` and
 :class:`models.Scope` live in ``_models`` alongside the other data models.
 
 Sections, in call order: parsing, then name resolution, then the matcher
-families built on it — imports, calls, observers, statements, literals.
+families built on it — imports, calls, observers, statements, literals,
+Pebble layers.
 
 A matcher belongs here once a second rule wants it; until then it stays
 with the rule that needs it.
@@ -432,3 +433,67 @@ def dict_get(node: ast.Dict, name: str) -> ast.expr | None:
         if dict_key(key) == name:
             return value
     return None
+
+
+# --- Pebble layers ---------------------------------------------------------
+
+# Keys that only a Pebble service dict carries. A layer's services are
+# often built a step at a time — the service dict assigned to a local
+# and then dropped into ``{"services": {name: <local>}}`` — so a service
+# is also recognised on its own, away from the layer that will hold it.
+#
+# ``command`` also matches the inner dict of an exec check. That is
+# deliberate: an exec check takes the same ``environment``, ``user``,
+# ``user-id``, ``group``, ``group-id`` and ``working-dir`` fields as a
+# service, so a rule about any of those wants it too.
+_SERVICE_MARKERS = frozenset({"override", "command"})
+
+
+@dataclasses.dataclass(frozen=True)
+class ServiceDict:
+    """A dict literal shaped like a Pebble service, found in charm source.
+
+    ``name`` is the key the service sits under in a layer's ``services``
+    mapping, or ``None`` when the dict was recognised on its own (built
+    separately, or the inner dict of an exec check) or the key isn't a
+    string literal.
+    """
+
+    name: str | None
+    node: ast.Dict
+
+
+def service_dicts(module: models.Module) -> Iterator[ServiceDict]:
+    """Yield every dict literal in *module* shaped like a Pebble service.
+
+    Layers are ordinary dict literals in charm source — passed to
+    ``ops.pebble.Layer(...)``, to ``container.add_layer(...)``, or
+    returned from a ``_pebble_layer`` property — so match on the shape
+    rather than on the call that consumes it: a dict nested under a
+    ``services`` mapping, or a dict that carries a service-only key
+    (``override`` or ``command``). Each dict is yielded once, with its
+    name when it was found under ``services``.
+
+    Not found, by design or not yet:
+
+    - A layer built dynamically (a service assembled from variables, or
+      read from a YAML file) has no dict literal to walk, so it is skipped.
+      False positives are worse than gaps, so this is the right default.
+    - A layer written as a YAML string passed to ``ops.pebble.Layer`` is
+      not parsed here, nor is a service built with keyword arguments, such
+      as ``ops.pebble.ServiceDict(...)``. Neither is a dict literal.
+    """
+    seen: set[int] = set()
+    # ``ast.walk`` visits a layer before the services inside it, so a
+    # service under ``services`` is yielded with its name before the marker
+    # match would yield it again without one.
+    for node in module.walk(ast.Dict):
+        services = dict_get(node, "services")
+        if isinstance(services, ast.Dict):
+            for key, service in zip(services.keys, services.values, strict=True):
+                if isinstance(service, ast.Dict) and id(service) not in seen:
+                    seen.add(id(service))
+                    yield ServiceDict(dict_key(key), service)
+        if _SERVICE_MARKERS & dict_keys(node) and id(node) not in seen:
+            seen.add(id(node))
+            yield ServiceDict(None, node)

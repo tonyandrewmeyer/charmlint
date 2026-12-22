@@ -6,53 +6,10 @@ from .. import _ast, _yaml
 from .. import _models as models
 from ._base import Rule
 
-# Keys that only a Pebble service dict carries. A layer's services are
-# often built a step at a time — the service dict assigned to a local
-# and then dropped into ``{"services": {name: <local>}}`` — so a service
-# is also recognised on its own, away from the layer that will hold it.
-#
-# ``command`` also matches the inner dict of an exec check, which is
-# deliberate: a check's ``environment`` is the same ``map[string]string``
-# as a service's, so the same coercion trap applies to it.
-_SERVICE_MARKERS = frozenset({"override", "command"})
-
 # The consequence every PEBBLE-005 message ends with, whatever the value.
 _PLAN_MISMATCH = (
     "the layer will not match the plan Pebble returns, so comparing them always differs"
 )
-
-
-def _environment_dicts(module: models.Module) -> list[ast.Dict]:
-    """Return every ``environment`` dict literal of a Pebble service or check.
-
-    Layers are ordinary dict literals in charm source — passed to
-    ``ops.pebble.Layer(...)``, to ``container.add_layer(...)``, or
-    returned from a ``_pebble_layer`` property — so match on the shape
-    rather than on the call that consumes it: a service nested under a
-    ``services`` mapping, or a dict that carries a Pebble service key
-    alongside its ``environment``. Anything built dynamically (an
-    environment assembled from variables, or read from YAML) has no dict
-    literal to walk and is silently skipped.
-    """
-    found: list[ast.Dict] = []
-    seen: set[int] = set()
-
-    def add(service: ast.expr | None) -> None:
-        if not isinstance(service, ast.Dict):
-            return
-        environment = _ast.dict_get(service, "environment")
-        if isinstance(environment, ast.Dict) and id(environment) not in seen:
-            seen.add(id(environment))
-            found.append(environment)
-
-    for node in module.walk(ast.Dict):
-        services = _ast.dict_get(node, "services")
-        if isinstance(services, ast.Dict):
-            for service in services.values:
-                add(service)
-        if _SERVICE_MARKERS.intersection(_ast.dict_keys(node)):
-            add(node)
-    return found
 
 
 class PebbleEnvNonString(Rule):
@@ -183,6 +140,20 @@ class PebbleCheckLevelAlive(Rule):
                     )
                 )
         return diagnostics
+
+
+def _environment_dicts(module: models.Module) -> list[ast.Dict]:
+    """Return the ``environment`` dict literal of every Pebble service or exec check.
+
+    An environment built dynamically has no dict literal to walk and is
+    skipped. :func:`_ast.service_dicts` says which layers are found.
+    """
+    found: list[ast.Dict] = []
+    for service in _ast.service_dicts(module):
+        environment = _ast.dict_get(service.node, "environment")
+        if isinstance(environment, ast.Dict):
+            found.append(environment)
+    return found
 
 
 # Keys only a Pebble check carries: the three kinds of check.
