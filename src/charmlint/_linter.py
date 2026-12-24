@@ -105,7 +105,10 @@ def build_context(charm_dir: pathlib.Path) -> models.CharmContext:
     actions = metadata.get("actions")
     if not actions:
         actions = _yaml.load(charm_dir / "actions.yaml")
-    actions = _mapping_or_absent(actions)
+    actions = {
+        name: models.Action.from_yaml(name, node)
+        for name, node in _mapping_or_absent(actions).items()
+    }
 
     # Load config options (charmcraft.yaml or config.yaml).
     config_section = metadata.get("config")

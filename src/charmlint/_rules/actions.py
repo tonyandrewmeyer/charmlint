@@ -69,8 +69,8 @@ class ActionMissingAdditionalProperties(Rule):
 
     def check(self, context: models.CharmContext) -> list[models.Diagnostic]:
         diagnostics: list[models.Diagnostic] = []
-        for action_name, body in context.actions.items():
-            if "additionalProperties" in body:
+        for action_name, action in context.actions.items():
+            if action.additional_properties.present:
                 continue
             diagnostics.append(
                 self.diagnostic(
@@ -83,20 +83,6 @@ class ActionMissingAdditionalProperties(Rule):
                 )
             )
         return diagnostics
-
-
-def _action_params(action: models.Yaml) -> models.Yaml:
-    """Return the node holding an action's parameter definitions.
-
-    Juju's schema puts parameters directly under ``params`` — that mapping
-    *is* the JSON Schema ``properties`` object. Some charms nest an explicit
-    ``properties`` key inside ``params`` instead, so unwrap that when present.
-    """
-    params = action.get("params")
-    properties = params.get("properties")
-    if isinstance(properties.value, dict):
-        return properties
-    return params
 
 
 class ActionMissingDescription(Rule):
@@ -117,14 +103,14 @@ class ActionMissingDescription(Rule):
     def check(self, context: models.CharmContext) -> list[models.Diagnostic]:
         diagnostics: list[models.Diagnostic] = []
         for action_name, action in context.actions.items():
-            description = action.get("description").value
+            description = action.description.value
             if isinstance(description, str) and description.strip():
                 continue
             diagnostics.append(
                 self.diagnostic(
                     f"Action '{action_name}' is missing a description",
-                    path=action.source,
-                    line=action.line,
+                    path=action.node.source,
+                    line=action.node.line,
                     fix_hint=(
                         f"Add a `description:` to the '{action_name}' action explaining "
                         f"what it does and when to run it"
@@ -151,7 +137,7 @@ class ActionParamMissingDescription(Rule):
     def check(self, context: models.CharmContext) -> list[models.Diagnostic]:
         diagnostics: list[models.Diagnostic] = []
         for action_name, action in context.actions.items():
-            for param_name, param in _action_params(action).items():
+            for param_name, param in action.params.items():
                 # A parameter written as a bare scalar (``verbose: boolean``)
                 # is a shorthand Juju does not accept; leave it to whichever
                 # rule validates the parameter schema itself.

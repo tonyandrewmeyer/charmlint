@@ -2,7 +2,7 @@
 
 import ast
 import dataclasses
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 
 from .. import _ast
 from .. import _models as models
@@ -348,8 +348,11 @@ _CHARM_EVENTS_BASES = frozenset({"ops.CharmEvents", "ops.charm.CharmEvents"})
 _EVENT_SOURCE = frozenset({"ops.EventSource", "ops.framework.EventSource"})
 
 
-def _names(section: models.Yaml) -> set[str]:
+def _names(section: Iterable[object]) -> set[str]:
     """Return the underscored declared names in a metadata section.
+
+    *section* is anything that iterates the declared names: a mapping
+    node from the metadata, or the context's parsed actions.
 
     Juju spells endpoint, storage, container and action names with
     hyphens; ops replaces them with underscores when it defines the

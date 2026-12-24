@@ -172,6 +172,50 @@ class Diagnostic:
         return result
 
 
+@dataclasses.dataclass(frozen=True)
+class Action:
+    """A declared action, read once from the charm's metadata.
+
+    Charms write an action's parameters two ways: directly under
+    ``params`` (Juju's schema, where that mapping *is* the JSON Schema
+    ``properties`` object), or with an explicit ``properties`` key nested
+    inside ``params``. :attr:`params` holds the parameters whichever way
+    they were written, so rules ask for them rather than each knowing
+    both spellings.
+
+    ``node`` is the action's own YAML node, for provenance: a finding
+    about the action as a whole anchors to ``node.source`` and
+    ``node.line``. An action declared without a body (``do-thing:`` with
+    no mapping) still has a node, with no children.
+    """
+
+    name: Any
+    node: Yaml
+    description: Yaml
+    # The parameter definitions, keyed by parameter name. A parameter
+    # written as a bare scalar (``verbose: boolean``) is kept as it is;
+    # judging whether it is a valid parameter schema is left to the rules.
+    params: dict[Any, Yaml]
+    # Absent (``present`` is false) when the action does not set it; an
+    # explicit ``additionalProperties: false`` is present.
+    additional_properties: Yaml
+
+    @classmethod
+    def from_yaml(cls, name: Any, node: Yaml) -> "Action":
+        """Build an action from its YAML node under ``actions``."""
+        params = node.get("params")
+        properties = params.get("properties")
+        if isinstance(properties.value, dict):
+            params = properties
+        return cls(
+            name=name,
+            node=node,
+            description=node.get("description"),
+            params=dict(params.items()),
+            additional_properties=node.get("additionalProperties"),
+        )
+
+
 class Scope(enum.StrEnum):
     """Which part of the charm tree a module lives in.
 
@@ -238,8 +282,9 @@ class CharmContext:
     # comes from; each child node names the file that key came from, which
     # for a split-metadata charm need not be the same one.
     metadata: Yaml = dataclasses.field(default_factory=lambda: Yaml.absent("charmcraft.yaml"))
-    # Declared actions, from charmcraft.yaml or legacy actions.yaml.
-    actions: Yaml = dataclasses.field(default_factory=lambda: Yaml.absent("charmcraft.yaml"))
+    # Declared actions, from charmcraft.yaml or legacy actions.yaml, keyed
+    # by action name.
+    actions: dict[Any, Action] = dataclasses.field(default_factory=dict)
     # Declared config options, from charmcraft.yaml or legacy config.yaml.
     config_options: Yaml = dataclasses.field(
         default_factory=lambda: Yaml.absent("charmcraft.yaml")

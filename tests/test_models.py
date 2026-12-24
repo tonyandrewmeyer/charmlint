@@ -2,7 +2,8 @@
 
 import pathlib
 
-from charmlint._models import Diagnostic, LintReport, Severity
+from charmlint import _yaml
+from charmlint._models import Action, Diagnostic, LintReport, Severity
 
 
 class TestDiagnostic:
@@ -92,3 +93,39 @@ class TestLintReport:
         assert result["total"] == 1
         assert result["errors"] == 1
         assert len(result["diagnostics"]) == 1
+
+
+def _action(text: str) -> Action:
+    actions = _yaml.loads(text, "charmcraft.yaml")
+    assert actions is not None
+    name, node = next(iter(actions.items()))
+    return Action.from_yaml(name, node)
+
+
+class TestAction:
+    """Tests for building an Action from its YAML node."""
+
+    def test_params_directly_under_params(self):
+        action = _action("do-thing:\n  params:\n    verbose:\n      type: boolean\n")
+        assert list(action.params) == ["verbose"]
+        assert action.params["verbose"].line == 3
+
+    def test_params_nested_under_properties(self):
+        action = _action(
+            "do-thing:\n  params:\n    properties:\n      verbose:\n        type: boolean\n"
+        )
+        assert list(action.params) == ["verbose"]
+
+    def test_description_and_additional_properties(self):
+        action = _action("do-thing:\n  description: Does a thing\n  additionalProperties: false\n")
+        assert action.name == "do-thing"
+        assert action.description.value == "Does a thing"
+        assert action.additional_properties.present
+        assert action.additional_properties.value is False
+
+    def test_action_without_body(self):
+        action = _action("do-thing:\n")
+        assert action.node.line == 1
+        assert action.params == {}
+        assert not action.description.present
+        assert not action.additional_properties.present
