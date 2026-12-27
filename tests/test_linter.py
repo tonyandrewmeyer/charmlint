@@ -36,6 +36,27 @@ class TestBuildContext:
         assert ctx.metadata["name"].value == "split-charm"
         assert ctx.metadata["summary"].value == "A split charm"
 
+    def test_split_charm_sets_aside_metadata_charmcraft_does_not_pack(
+        self, tmp_charm: pathlib.Path
+    ):
+        (tmp_charm / "charmcraft.yaml").write_text(
+            "type: charm\nsummary: s\ncharm-user: non-root\nrequires:\n  db:\n    interface: pg\n"
+        )
+        (tmp_charm / "metadata.yaml").write_text("name: split\nprovides:\n  web:\n")
+        ctx = build_context(tmp_charm)
+        assert ctx.packed_metadata_file == "metadata.yaml"
+        assert sorted(ctx.metadata.value) == ["name", "provides", "summary", "type"]
+        assert sorted(ctx.unpacked_metadata.value) == ["charm-user", "requires"]
+        assert ctx.unpacked_metadata["requires"].source == "charmcraft.yaml"
+        assert ctx.unpacked_metadata["requires"].line == 4
+
+    def test_unified_charm_packs_charmcraft_yaml(self, tmp_charm: pathlib.Path):
+        write_charmcraft_yaml(tmp_charm, {"name": "x", "charm-user": "non-root"})
+        ctx = build_context(tmp_charm)
+        assert ctx.packed_metadata_file == "charmcraft.yaml"
+        assert ctx.metadata["charm-user"].value == "non-root"
+        assert not ctx.unpacked_metadata.present
+
     def test_charmcraft_yaml_takes_precedence_over_metadata_yaml(self, tmp_charm: pathlib.Path):
         write_charmcraft_yaml(tmp_charm, {"name": "from-charmcraft", "type": "charm"})
         (tmp_charm / "metadata.yaml").write_text("name: from-metadata\nsummary: hi\n")

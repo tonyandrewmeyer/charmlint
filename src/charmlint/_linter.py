@@ -91,14 +91,25 @@ def build_context(charm_dir: pathlib.Path) -> models.CharmContext:
     charm_dir = charm_dir.resolve()
 
     # Load metadata from charmcraft.yaml or legacy metadata.yaml.
-    # When both files exist, merge them: charmcraft.yaml takes precedence
-    # for duplicate keys, but fields only in metadata.yaml are included.
-    # This matches charmcraft's own behaviour for split-metadata charms.
-    # Every key keeps the file it was read from, so rules that care which
-    # file a key came from (the two files accept different keys) can tell
-    # them apart, and diagnostics anchor to the right one.
+    # When both files exist, charmcraft packs the charm's metadata.yaml
+    # unchanged, taking only `name`, `summary` and `description` from
+    # charmcraft.yaml when metadata.yaml leaves them out. Any other charm
+    # metadata key in charmcraft.yaml is silently dropped, so it is set
+    # aside in `unpacked_metadata` rather than merged in. The build keys
+    # (`type`, `parts`, `platforms`, ...) stay: those only belong in
+    # charmcraft.yaml. Every key keeps the file it was read from, so rules
+    # that care which file a key came from (the two files accept different
+    # keys) can tell them apart, and diagnostics anchor to the right one.
     charmcraft = _yaml.load(charm_dir / "charmcraft.yaml")
     legacy = _yaml.load(charm_dir / "metadata.yaml")
+    unpacked_metadata = models.Yaml.absent("charmcraft.yaml")
+    packed_metadata_file = charmcraft.source
+    if legacy.present:
+        packed_metadata_file = legacy.source
+        if charmcraft:
+            charmcraft, unpacked_metadata = _yaml.partition(
+                charmcraft, models.SPLIT_CHARM_UNPACKED_KEYS
+            )
     metadata = _yaml.merge(charmcraft, legacy) if charmcraft else legacy
 
     # Load actions (charmcraft.yaml or actions.yaml).
@@ -147,6 +158,8 @@ def build_context(charm_dir: pathlib.Path) -> models.CharmContext:
     return models.CharmContext(
         charm_dir=charm_dir,
         metadata=metadata,
+        packed_metadata_file=packed_metadata_file,
+        unpacked_metadata=unpacked_metadata,
         actions=actions,
         config_options=config_options,
         config_section=config_section,

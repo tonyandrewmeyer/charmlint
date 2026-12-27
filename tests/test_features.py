@@ -1173,13 +1173,28 @@ class TestNoAssumesK8sApi:
         assert hits[0].line == 2
 
     def test_split_metadata_charm_flagged_at_the_assumes_key(self, tmp_charm: pathlib.Path):
-        (tmp_charm / "charmcraft.yaml").write_text("type: charm\nassumes:\n  - juju >= 3.6\n")
+        (tmp_charm / "charmcraft.yaml").write_text("type: charm\n")
+        (tmp_charm / "metadata.yaml").write_text(
+            "name: x\nassumes:\n  - juju >= 3.6\n"
+            "containers:\n  workload:\n    resource: workload-image\n"
+        )
+        hits = self._hits(tmp_charm)
+        assert len(hits) == 1
+        assert hits[0].path == "metadata.yaml"
+        assert hits[0].line == 2
+
+    def test_split_metadata_charm_k8s_api_in_charmcraft_yaml_does_not_count(
+        self, tmp_charm: pathlib.Path
+    ):
+        # charmcraft packs a split charm's metadata.yaml as-is, so an
+        # `assumes` in its charmcraft.yaml never reaches Juju.
+        (tmp_charm / "charmcraft.yaml").write_text("type: charm\nassumes:\n  - k8s-api\n")
         (tmp_charm / "metadata.yaml").write_text(
             "name: x\ncontainers:\n  workload:\n    resource: workload-image\n"
         )
         hits = self._hits(tmp_charm)
         assert len(hits) == 1
-        assert hits[0].path == "charmcraft.yaml"
+        assert hits[0].path == "metadata.yaml"
         assert hits[0].line == 2
 
     def test_malformed_containers_not_flagged(self, tmp_charm: pathlib.Path):

@@ -101,13 +101,38 @@ def loads(text: str, source: str) -> models.Yaml | None:
     return root
 
 
+def partition(node: models.Yaml, keys: frozenset[str]) -> tuple[models.Yaml, models.Yaml]:
+    """Split a mapping node into the entries not in *keys* and those in it.
+
+    Both halves keep *node*'s ``source`` and ``line``, and every entry
+    keeps its own, so a rule reporting on either half still points at
+    the right place. A half with no entries is an absent node.
+    """
+    children = node.children or {}
+    kept = {key: child for key, child in children.items() if key not in keys}
+    taken = {key: child for key, child in children.items() if key in keys}
+
+    def build(entries: dict) -> models.Yaml:
+        if not entries:
+            return models.Yaml.absent(node.source)
+        return models.Yaml(
+            value={key: child.value for key, child in entries.items()},
+            source=node.source,
+            line=node.line,
+            children=entries,
+        )
+
+    if not taken:
+        return node, models.Yaml.absent(node.source)
+    return build(kept), build(taken)
+
+
 def merge(primary: models.Yaml, fallback: models.Yaml) -> models.Yaml:
     """Merge two metadata mappings, *primary* winning on duplicate keys.
 
     Keys present only in *fallback* are merged in, each keeping its own
     ``source`` and ``line`` — so a rule reporting on a merged-in key
-    points at the file that actually declares it. This matches
-    charmcraft's own behaviour for split-metadata charms.
+    points at the file that actually declares it.
     """
     if not fallback.children:
         return primary

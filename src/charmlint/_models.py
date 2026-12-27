@@ -228,6 +228,30 @@ class Module:
         yield from self.walk(ast.FunctionDef, ast.AsyncFunctionDef)
 
 
+# The charmcraft.yaml keys that end up in the packed charm's metadata.yaml.
+# When a charm also has a metadata.yaml of its own, charmcraft copies that
+# file into the charm unchanged, so these keys in its charmcraft.yaml never
+# reach the packed charm. ``name``, ``summary`` and ``description`` are the
+# exception: charmcraft reads them from either file (and refuses a charm that
+# declares one in both), so they are not listed here.
+SPLIT_CHARM_UNPACKED_KEYS: frozenset[str] = frozenset({
+    "assumes",
+    "charm-user",
+    "containers",
+    "devices",
+    "extra-bindings",
+    "links",
+    "peers",
+    "provides",
+    "requires",
+    "resources",
+    "storage",
+    "subordinate",
+    "terms",
+    "title",
+})
+
+
 @dataclasses.dataclass
 class CharmContext:
     """All the data a rule needs, loaded once by the linter engine."""
@@ -237,7 +261,24 @@ class CharmContext:
     # ``metadata.source`` names the file the charm's metadata primarily
     # comes from; each child node names the file that key came from, which
     # for a split-metadata charm need not be the same one.
+    #
+    # For a split-metadata charm (one with both files), this is what
+    # charmcraft packs: metadata.yaml, plus the charmcraft.yaml keys that
+    # charmcraft still reads from there. The charmcraft.yaml keys that it
+    # drops are in ``unpacked_metadata`` instead, so a rule that checks the
+    # charm's metadata sees what the packed charm will have.
     metadata: Yaml = dataclasses.field(default_factory=lambda: Yaml.absent("charmcraft.yaml"))
+    # The file the packed charm's metadata comes from: metadata.yaml when
+    # the charm has one, since charmcraft copies it into the charm as-is,
+    # otherwise charmcraft.yaml. A rule telling the author where to add a
+    # metadata key should name this file.
+    packed_metadata_file: str = "charmcraft.yaml"
+    # Charm metadata keys in a split-metadata charm's charmcraft.yaml that
+    # charmcraft does not pack (see ``SPLIT_CHARM_UNPACKED_KEYS``). Absent
+    # for any other charm.
+    unpacked_metadata: Yaml = dataclasses.field(
+        default_factory=lambda: Yaml.absent("charmcraft.yaml")
+    )
     # Declared actions, from charmcraft.yaml or legacy actions.yaml.
     actions: Yaml = dataclasses.field(default_factory=lambda: Yaml.absent("charmcraft.yaml"))
     # Declared config options, from charmcraft.yaml or legacy config.yaml.

@@ -314,6 +314,12 @@ class UnknownTopLevelField(Rule):
     go silently unnoticed. Only top-level keys are checked; user-defined
     sub-keys inside ``config.options``, ``actions``, ``requires``, etc. are
     left alone because their names are charm-specific.
+
+    A charm that also has a metadata.yaml gets that file packed into the
+    charm unchanged, so charm metadata in its charmcraft.yaml (other than
+    ``name``, ``summary`` and ``description``) is silently dropped. Those
+    keys are reported too: they look like they configure the charm, and
+    don't.
     """
 
     category = "CHARMCRAFT"
@@ -357,7 +363,29 @@ class UnknownTopLevelField(Rule):
                     fix_hint=fix_hint,
                 )
             )
+        for key, field in context.unpacked_metadata.items():
+            spelling = _METADATA_YAML_SPELLINGS.get(key)
+            diagnostics.append(
+                self.diagnostic(
+                    f"Field '{key}' in charmcraft.yaml is not packed: the charm has a "
+                    "metadata.yaml, which charmcraft copies into the charm unchanged",
+                    path=field.source,
+                    line=field.line,
+                    fix_hint=(
+                        f"Move it to metadata.yaml, as {spelling}"
+                        if spelling
+                        else "Move it to metadata.yaml"
+                    ),
+                )
+            )
         return diagnostics
+
+
+# How metadata.yaml spells the charmcraft.yaml keys that it spells differently.
+_METADATA_YAML_SPELLINGS: dict[str, str] = {
+    "title": "'display-name'",
+    "links": "top-level 'docs', 'issues', 'source', 'website' and 'maintainers'",
+}
 
 
 class UnknownResourceField(Rule):
@@ -614,10 +642,10 @@ class CharmUser(Rule):
             return [
                 self.diagnostic(
                     "Kubernetes charm does not set 'charm-user', so Juju runs its hooks as root",
-                    path=context.metadata.source,
+                    path=context.packed_metadata_file,
                     fix_hint=(
-                        "Add `charm-user: non-root` (or `sudoer`) to charmcraft.yaml — "
-                        f"{_NON_ROOT_SKILL}"
+                        "Add `charm-user: non-root` (or `sudoer`) to "
+                        f"{context.packed_metadata_file} — {_NON_ROOT_SKILL}"
                     ),
                 )
             ]

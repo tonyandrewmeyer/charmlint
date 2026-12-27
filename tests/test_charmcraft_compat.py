@@ -645,6 +645,38 @@ class TestUnknownTopLevelField:
         assert diags[0].path == "metadata.yaml"
         assert "metadata.yaml" in diags[0].message
 
+    def test_split_charm_metadata_in_charmcraft_yaml_is_not_packed(self, tmp_charm: pathlib.Path):
+        """charmcraft packs a split charm's metadata.yaml unchanged.
+
+        So charm metadata written in its charmcraft.yaml never reaches the
+        packed charm, and is reported where it is written.
+        """
+        (tmp_charm / "charmcraft.yaml").write_text(
+            "type: charm\ntitle: My Charm\nsubordinate: true\n"
+        )
+        (tmp_charm / "metadata.yaml").write_text("name: test\n")
+        diags = [d for d in lint(tmp_charm) if d.rule_id == "CHARMCRAFT-004"]
+        assert [(d.path, d.line) for d in diags] == [
+            ("charmcraft.yaml", 2),
+            ("charmcraft.yaml", 3),
+        ]
+        assert diags[0].message == (
+            "Field 'title' in charmcraft.yaml is not packed: the charm has a "
+            "metadata.yaml, which charmcraft copies into the charm unchanged"
+        )
+        assert diags[0].fix_hint == "Move it to metadata.yaml, as 'display-name'"
+        assert diags[1].fix_hint == "Move it to metadata.yaml"
+
+    def test_split_charm_name_summary_description_in_charmcraft_yaml_are_packed(
+        self, tmp_charm: pathlib.Path
+    ):
+        """charmcraft reads these three from charmcraft.yaml for a split charm."""
+        (tmp_charm / "charmcraft.yaml").write_text(
+            "type: charm\nname: test\nsummary: s\ndescription: d\nparts: {}\n"
+        )
+        (tmp_charm / "metadata.yaml").write_text("display-name: Test\n")
+        assert "CHARMCRAFT-004" not in {d.rule_id for d in lint(tmp_charm)}
+
     def test_charmcraft_only_fields_flagged_in_metadata_yaml(self, tmp_charm: pathlib.Path):
         """charmcraft.yaml-only fields (parts, charm-libs, links) are flagged in metadata.yaml."""
         (tmp_charm / "metadata.yaml").write_text("name: test\nparts:\n  charm:\n    plugin: uv\n")
@@ -1234,6 +1266,32 @@ class TestCharmUser:
         """The key has no effect on a machine charm, so root is not worth saying."""
         write_charmcraft_yaml(tmp_charm, {"name": "test", "charm-user": "root"})
         assert not _diags(lint(tmp_charm), "CHARMCRAFT-008")
+
+    def test_split_charm_is_told_to_set_charm_user_in_metadata_yaml(self, tmp_charm: pathlib.Path):
+        (tmp_charm / "charmcraft.yaml").write_text("type: charm\n")
+        (tmp_charm / "metadata.yaml").write_text(
+            "name: test\ncontainers:\n  workload:\n    resource: workload-image\n"
+        )
+        diags = _diags(lint(tmp_charm), "CHARMCRAFT-008")
+        assert len(diags) == 1
+        assert diags[0].path == "metadata.yaml"
+        assert diags[0].fix_hint is not None
+        assert diags[0].fix_hint.startswith(
+            "Add `charm-user: non-root` (or `sudoer`) to metadata.yaml"
+        )
+
+    def test_split_charm_charm_user_in_charmcraft_yaml_does_not_count(
+        self, tmp_charm: pathlib.Path
+    ):
+        """charmcraft doesn't pack it, so Juju still runs the hooks as root."""
+        (tmp_charm / "charmcraft.yaml").write_text("type: charm\ncharm-user: non-root\n")
+        (tmp_charm / "metadata.yaml").write_text(
+            "name: test\ncontainers:\n  workload:\n    resource: workload-image\n"
+        )
+        diags = _diags(lint(tmp_charm), "CHARMCRAFT-008")
+        assert len(diags) == 1
+        assert "does not set 'charm-user'" in diags[0].message
+        assert diags[0].path == "metadata.yaml"
 
     def test_assumes_k8s_api_counts_as_kubernetes(self, tmp_charm: pathlib.Path):
         write_charmcraft_yaml(tmp_charm, {"name": "test", "assumes": ["k8s-api"]})

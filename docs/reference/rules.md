@@ -252,6 +252,12 @@ go silently unnoticed. Only top-level keys are checked; user-defined
 sub-keys inside `config.options`, `actions`, `requires`, etc. are
 left alone because their names are charm-specific.
 
+A charm that also has a metadata.yaml gets that file packed into the
+charm unchanged, so charm metadata in its charmcraft.yaml (other than
+`name`, `summary` and `description`) is silently dropped. Those
+keys are reported too: they look like they configure the charm, and
+don't.
+
 Reference: <https://canonical.com/juju/docs/charmcraft/stable/reference/files/charmcraft-yaml-file/>
 
 ### CHARMCRAFT-005 unknown-resource-field
