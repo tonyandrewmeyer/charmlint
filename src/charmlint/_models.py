@@ -143,16 +143,26 @@ class Diagnostic:
     fix_hint: str | None = None
     reference_url: str | None = None
 
-    def format_text(self, charm_dir: pathlib.Path | None = None) -> str:
-        """Format as a ruff-style single-line diagnostic."""
+    def location(self, charm_dir: pathlib.Path | None = None) -> str:
+        """Return ``path:line``, ``path`` or ``""``, relative to *charm_dir* where possible."""
         location = self.path or ""
         if charm_dir and self.path:
             with contextlib.suppress(ValueError):
                 location = str(pathlib.Path(self.path).relative_to(charm_dir))
-        if self.line is not None:
+        if location and self.line is not None:
             location = f"{location}:{self.line}"
+        return location
+
+    def format_text(self, charm_dir: pathlib.Path | None = None) -> str:
+        """Format as a single line: ``path:line: RULE-ID [severity] message``.
+
+        The ``path:line:`` prefix is the shape compilers use, so editors and
+        CI problem matchers can jump to the finding. It is left out when the
+        finding has no file.
+        """
+        location = self.location(charm_dir)
         prefix = f"{location}: " if location else ""
-        return f"{prefix}{self.rule_id} {self.message}"
+        return f"{prefix}{self.rule_id} [{self.severity.value}] {self.message}"
 
     def to_dict(self) -> dict[str, Any]:
         """Serialise to a JSON-friendly dict."""
@@ -309,6 +319,23 @@ class LintReport:
         """Yield every diagnostic in severity order (error, warning, info)."""
         for severity in Severity:
             yield from self.by_severity[severity]
+
+    def by_location(self) -> list[Diagnostic]:
+        """Return every diagnostic sorted by path, then line, then severity.
+
+        Findings with no file come first, then findings on a file as a
+        whole, then those on a line. A run over several charms keeps each
+        charm's findings together, because their paths share its prefix.
+        """
+        severity_order = {severity: i for i, severity in enumerate(Severity)}
+        return sorted(
+            self,
+            key=lambda d: (
+                d.path or "",
+                -1 if d.line is None else d.line,
+                severity_order[d.severity],
+            ),
+        )
 
     def __len__(self) -> int:
         return sum(len(bucket) for bucket in self.by_severity.values())

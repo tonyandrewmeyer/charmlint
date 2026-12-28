@@ -10,13 +10,13 @@ class TestDiagnostic:
 
     def test_format_text_basic(self):
         d = Diagnostic(rule_id="COS001", severity=Severity.WARNING, message="Missing tracing")
-        assert d.format_text() == "COS001 Missing tracing"
+        assert d.format_text() == "COS001 [warning] Missing tracing"
 
     def test_format_text_with_path(self):
         d = Diagnostic(
             rule_id="DEP001", severity=Severity.ERROR, message="StoredState", path="src/charm.py"
         )
-        assert d.format_text() == "src/charm.py: DEP001 StoredState"
+        assert d.format_text() == "src/charm.py: DEP001 [error] StoredState"
 
     def test_format_text_with_path_and_line(self):
         d = Diagnostic(
@@ -26,7 +26,7 @@ class TestDiagnostic:
             path="src/charm.py",
             line=42,
         )
-        assert d.format_text() == "src/charm.py:42: DEP001 StoredState"
+        assert d.format_text() == "src/charm.py:42: DEP001 [error] StoredState"
 
     def test_format_text_relative_to_charm_dir(self):
         d = Diagnostic(
@@ -36,7 +36,7 @@ class TestDiagnostic:
             path="/home/user/charm/src/charm.py",
         )
         result = d.format_text(charm_dir=pathlib.Path("/home/user/charm"))
-        assert result == "src/charm.py: DEP001 StoredState"
+        assert result == "src/charm.py: DEP001 [error] StoredState"
 
     def test_to_dict(self):
         d = Diagnostic(
@@ -82,6 +82,30 @@ class TestLintReport:
         assert report.error_count == 2
         assert report.warning_count == 1
         assert report.info_count == 1
+
+    def test_by_location_sorts_by_path_then_line_then_severity(self):
+        report = LintReport.from_diagnostics(
+            charm_dir=pathlib.Path("charm"),
+            diagnostics=[
+                Diagnostic("A", Severity.ERROR, "a", path="src/charm.py", line=10),
+                Diagnostic("B", Severity.WARNING, "b", path="charmcraft.yaml", line=3),
+                Diagnostic("C", Severity.INFO, "c", path="src/charm.py", line=2),
+                Diagnostic("D", Severity.WARNING, "d", path="src/charm.py", line=2),
+                Diagnostic("E", Severity.INFO, "e", path="charmcraft.yaml"),
+                Diagnostic("F", Severity.INFO, "f"),
+            ],
+        )
+        assert [d.rule_id for d in report.by_location()] == ["F", "E", "B", "D", "C", "A"]
+
+    def test_iteration_order_is_still_by_severity(self):
+        report = LintReport.from_diagnostics(
+            charm_dir=pathlib.Path("charm"),
+            diagnostics=[
+                Diagnostic("I", Severity.INFO, "i", path="a.py"),
+                Diagnostic("E", Severity.ERROR, "e", path="b.py"),
+            ],
+        )
+        assert [d.rule_id for d in report] == ["E", "I"]
 
     def test_to_dict(self):
         report = LintReport.from_diagnostics(

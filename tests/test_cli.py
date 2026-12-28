@@ -45,6 +45,49 @@ class TestCLI:
         assert "diagnostics" in data
         assert data["total"] > 0
 
+    def test_text_output_shows_location_severity_and_hint(
+        self, tmp_charm: pathlib.Path, capsys: pytest.CaptureFixture[str]
+    ):
+        # A secret-looking option with no description gets hinted findings.
+        write_charmcraft_yaml(
+            tmp_charm, {"name": "t", "config": {"options": {"admin-password": {"type": "string"}}}}
+        )
+        report = lint(tmp_charm)
+        hinted = next(d for d in report if d.fix_hint and d.line is not None)
+        main([str(tmp_charm), "--no-colour"])
+        lines = capsys.readouterr().out.splitlines()
+        assert hinted.format_text(tmp_charm) in lines
+        assert f"  hint: {hinted.fix_hint}" in lines
+        assert not any(line.startswith("  see: ") for line in lines)
+
+    def test_text_output_is_sorted_by_location(
+        self, tmp_charm: pathlib.Path, capsys: pytest.CaptureFixture[str]
+    ):
+        write_charmcraft_yaml(tmp_charm, {"display-name": "X"})
+        main([str(tmp_charm), "--no-colour", "--quiet"])
+        out = capsys.readouterr().out
+        firsts = [line for line in out.splitlines() if line and not line.startswith("  ")]
+        expected = [d.format_text(tmp_charm) for d in lint(tmp_charm).by_location()]
+        assert firsts == expected
+
+    def test_verbose_text_output_shows_reference_urls(
+        self, tmp_charm: pathlib.Path, capsys: pytest.CaptureFixture[str]
+    ):
+        write_charmcraft_yaml(tmp_charm, {"display-name": "X"})
+        report = lint(tmp_charm)
+        referenced = next(d for d in report if d.reference_url)
+        main([str(tmp_charm), "--no-colour", "-v"])
+        assert f"  see: {referenced.reference_url}" in capsys.readouterr().out.splitlines()
+
+    def test_no_issues_summary_goes_to_stdout(
+        self, tmp_charm: pathlib.Path, capsys: pytest.CaptureFixture[str]
+    ):
+        make_full_charm(tmp_charm)
+        main([str(tmp_charm), "--no-colour", "--select", "METADATA-001"])
+        captured = capsys.readouterr()
+        assert captured.out == "No issues found.\n"
+        assert captured.err == ""
+
     def test_select_filter(self, tmp_charm: pathlib.Path):
         write_charmcraft_yaml(tmp_charm, {"type": "bundle", "name": "test"})
         exit_code = main([str(tmp_charm), "--select", "METADATA"])

@@ -33,30 +33,32 @@ def _styled(text: str, style: str, *, use_colour: bool) -> str:
 
 
 def _format_diagnostic_colour(
-    d: models.Diagnostic, charm_dir: pathlib.Path, *, use_colour: bool
+    d: models.Diagnostic, charm_dir: pathlib.Path, *, use_colour: bool, verbose: bool = False
 ) -> str:
-    """Format a diagnostic with ANSI colours."""
-    # Location (dim).
-    location = d.path or ""
-    if charm_dir and d.path:
-        diag_path = pathlib.Path(d.path)
-        if diag_path.is_relative_to(charm_dir):
-            location = str(diag_path.relative_to(charm_dir))
-    if d.line is not None:
-        location = f"{location}:{d.line}"
+    """Format a diagnostic, with ANSI colours if enabled.
 
+    The first line matches :meth:`models.Diagnostic.format_text`, so the
+    output reads the same without colour, and editors and CI problem
+    matchers can parse it. The fix hint, and with *verbose* the reference
+    URL, follow on indented lines.
+    """
     parts: list[str] = []
-    if location:
-        parts.append(_styled(location, _DIM, use_colour=use_colour))
+    if location := d.location(charm_dir):
+        parts.append(_styled(f"{location}:", _DIM, use_colour=use_colour))
 
-    # Rule ID (severity colour).
+    # Rule ID and severity (severity colour).
     sev_style = _SEVERITY_STYLES.get(d.severity, "")
-    parts.append(_styled(d.rule_id, sev_style, use_colour=use_colour))
+    parts.append(_styled(f"{d.rule_id} [{d.severity.value}]", sev_style, use_colour=use_colour))
 
     # Message (default text).
     parts.append(d.message)
 
-    return " ".join(parts)
+    lines = [" ".join(parts)]
+    if d.fix_hint:
+        lines.append(_styled(f"  hint: {d.fix_hint}", _DIM, use_colour=use_colour))
+    if verbose and d.reference_url:
+        lines.append(_styled(f"  see: {d.reference_url}", _DIM, use_colour=use_colour))
+    return "\n".join(lines)
 
 
 def _format_summary_colour(
@@ -190,14 +192,19 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Disable coloured output (also honours the NO_COLOR environment variable)",
     )
     parser.add_argument(
+        "-q",
         "--quiet",
         action="store_true",
         help="Suppress the summary line. Diagnostics and errors still print.",
     )
     parser.add_argument(
+        "-v",
         "--verbose",
         action="store_true",
-        help="Print diagnostic details, including which config file was loaded",
+        help=(
+            "Print each finding's reference URL in text output, and report which "
+            "config file was loaded and how many charms were found"
+        ),
     )
     parser.add_argument(
         "--version",
@@ -280,24 +287,25 @@ def main(argv: list[str] | None = None) -> int:
     elif args.output_format == "sarif":
         print(_formats.format_sarif(report))
     else:
-        any_diag = False
-        for diagnostic in report:
-            print(_format_diagnostic_colour(diagnostic, charm_dir, use_colour=use_colour))
-            any_diag = True
-        if not args.quiet:
-            summary = _format_summary_colour(
-                len(report),
-                report.error_count,
-                report.warning_count,
-                report.info_count,
-                use_colour=use_colour,
+        diagnostics = report.by_location()
+        for diagnostic in diagnostics:
+            print(
+                _format_diagnostic_colour(
+                    diagnostic, charm_dir, use_colour=use_colour, verbose=args.verbose
+                )
             )
-            if any_diag:
+        if not args.quiet:
+            if diagnostics:
                 print()
-                print(summary)
-            else:
-                # Empty-state message goes to stderr; exit code stays zero.
-                print(summary, file=sys.stderr)
+            print(
+                _format_summary_colour(
+                    len(report),
+                    report.error_count,
+                    report.warning_count,
+                    report.info_count,
+                    use_colour=use_colour,
+                )
+            )
 
     # Exit codes.
     if report.error_count > 0:
