@@ -6,6 +6,13 @@ Correctness and edge cases:
   keyword vs positional arguments, aliases and `from x import y` forms.
 - String prefixes and paths: matching `startswith("ops")` also matches
   `opsx`; match whole components, not substrings.
+- Names: does the rule decide what code does from the words in an
+  identifier, such as any receiver's `.get_secret()`, a variable whose name
+  contains `secret`, or an endpoint whose name appears in a call? Resolve it
+  (`_ast.call_target()`, `_ast.Imports`, the charm's own assignments)
+  instead. Where it can't be resolved, only that part is unknown and the rule
+  reports nothing for it: one unresolvable call doesn't silence the whole
+  charm, and a guess never stands in for coverage.
 - Lookups that keep one value (`dict[k] = v`, return on first match): can
   there be several?
 - Report every independent problem, not only the first.

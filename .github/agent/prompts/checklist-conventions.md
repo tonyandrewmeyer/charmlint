@@ -13,7 +13,8 @@ Tests and house conventions:
   re-reading and re-validating raw YAML in the rule.
 - The docstring is user documentation rendered into `docs/reference/rules.md`: what it
   flags, why it matters, what it passes over. No design rationale, no reST
-  roles, no internal names a user wouldn't know.
+  roles, no internal names a user wouldn't know. The docstring and the
+  finding's message are in short sentences, with no em dashes or en dashes.
 - Rule ID `CATEGORY-NNN`, next free number in a category that fits the
   subject; kebab-case name; severity justified.
 - `reference_url` is a real stable docs page that covers the problem.

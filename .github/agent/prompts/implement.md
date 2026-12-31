@@ -28,6 +28,15 @@ Requirements:
 - The rule's docstring is user documentation: it renders into
   `docs/reference/rules.md`. Say what the rule flags, why it matters for a charm, and
   what it deliberately passes over. No design rationale, no reST roles.
+  Write it and the finding's message in short sentences, with no em dashes
+  or en dashes.
+- Decide what the charm's code does by resolving it, not by the words in
+  its names. A call is `Model.get_secret` because `_ast.call_target()` and
+  the charm's assignments lead there, not because a method is called
+  `get_secret`; an endpoint is related because a relate call names it, not
+  because an identifier shares a word with it. Where the rule can't resolve
+  something it needs, treat only that part as unknown and report nothing for
+  it, rather than guessing either way, and say so in the docstring.
 - `reference_url` points at a real, stable docs page (`/stable/` or
   `/latest/` for ops docs, as the neighbouring rules do).
 - Report every independent problem, not only the first. Don't swallow errors:
